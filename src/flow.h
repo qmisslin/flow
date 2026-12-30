@@ -1,0 +1,71 @@
+#ifndef FLOW_H
+#define FLOW_H
+
+#include <stddef.h>
+
+typedef struct Flow Flow;
+
+typedef enum {
+    FLOW_NULL,
+    FLOW_NUMBER,
+    FLOW_BOOL,
+    FLOW_STRING,
+    FLOW_OBJECT
+} FlowType;
+
+typedef struct {
+    FlowType type;
+    double number;
+    const char *text;
+} FlowValue;
+
+typedef int (*FlowCallback)(
+    void *user,
+    const FlowValue *args,
+    int count,
+    FlowValue *result
+);
+
+Flow *flow_create(void);
+
+void flow_destroy(Flow *vm);
+
+int flow_bind(
+    Flow *vm,
+    const char *name,
+    int arity,
+    FlowCallback callback,
+    void *user
+);
+
+int flow_build(
+    Flow *vm,
+    const char *source,
+    size_t size
+);
+
+const unsigned char *flow_bytes(
+    const Flow *vm,
+    size_t *size
+);
+
+int flow_load(
+    Flow *vm,
+    const void *data,
+    size_t size
+);
+
+const char *flow_execute(
+    Flow *vm,
+    unsigned budget
+);
+
+const char *flow_message(const Flow *vm);
+
+int flow_compile(const char *source, int size);
+
+const char *flow_run(void);
+
+const char *flow_error(void);
+
+#endif

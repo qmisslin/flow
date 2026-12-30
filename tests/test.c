@@ -1,70 +1,126 @@
-#include "../src/flow.c"
-#include <assert.h>
+#include "../src/flow.h"
 
-static void test(const char *src, const char *expected) {
-    int n = flow_compile(src, (int)strlen(src));
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
 
-    for (int j = 0; j < 2; j++) {
-        const char *out = n < 0 ? NULL : flow_run();
+#define T(x) do { if (!(x)) { fprintf(stderr, "Failed at %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 
-        int failed = out
-            ? strcmp(out, expected)
-            : !strstr(flow_error(), expected);
+static Flow *a;
+static Flow *b;
 
-        if (failed) {
-            fprintf(
-                stderr,
-                "%s\nExpected: %s\nGot: %s\n",
-                src,
-                expected,
-                out ? out : flow_error()
-            );
+static int cases;
 
-            exit(1);
+static int host(
+    void *user,
+    const FlowValue *args,
+    int n,
+    FlowValue *out
+) {
+    (void)user;
+
+    if (n != 1 || args[0].type != FLOW_STRING) {
+        return 0;
+    }
+
+    *out = args[0];
+
+    return 1;
+}
+
+static void test(
+    const char *s,
+    const char *expected,
+    int phase
+) {
+    cases++;
+
+    int n = flow_build(a, s, strlen(s));
+
+    if (phase == 1) {
+        T(n < 0 && strstr(flow_message(a), expected));
+        T(!flow_execute(a, 100));
+
+        return;
+    }
+
+    T(n > 0);
+
+    size_t size;
+
+    const unsigned char *data = flow_bytes(a, &size);
+
+    T(data && flow_load(b, data, size) == n);
+
+    for (int i = 0; i < 3; i++) {
+        Flow *vm = i ? b : a;
+
+        const char *result = flow_execute(vm, 100000);
+
+        if (phase == 2) {
+            T(!result && strstr(flow_message(vm), expected));
+        } else {
+            T(result && !strcmp(result, expected));
         }
     }
 }
 
+#define OK(s,r) test("# main\n" s,r,0)
+#define BAD(s,r) test("# main\n" s,r,1)
+#define ERR(s,r) test("# main\n" s,r,2)
+
 int main(void) {
-    test(
-        "# main\n"
-        "new p Player\n"
-        "p.hit 5\n"
-        "print p.hp\n"
-        "# Player\n"
-        "set hp 100\n"
-        "function new\n"
-        "self.hit 10\n"
-        "end\n"
-        "function hit n\n"
-        "sub self.hp self.hp n\n"
-        "end",
-        "85\n"
-    );
+    a = flow_create();
+    b = flow_create();
 
-    test(
-        "# A\n"
-        "print 1\n"
-        "# main\n"
+    T(a && b);
+
+    // API registration
+
+    T(flow_bind(a, "engine.echo", 1, host, NULL));
+    T(!flow_bind(a, "engine.echo", 1, host, NULL));
+    T(!flow_bind(a, "invalid", 1, host, NULL));
+    T(flow_bind(b, "engine.echo", 1, host, NULL));
+
+    // Strings and comments
+
+    OK(
         "print ''John's (#)'' (a\n"
-        "b)",
-        "John's (#)\n"
+        "b)\r\n"
+        "print ''''",
+        "John's (#)\n\n"
     );
 
-    test(
-        "# main\n"
-        "get a twice 4\n"
-        "print a\n"
-        "function twice x\n"
-        "mul x x 2\n"
-        "return x\n"
+    // Primitive values
+
+    OK(
+        "print null\n"
+        "print false\n"
+        "print -2.5",
+        "null\nfalse\n-2.5\n"
+    );
+
+    // Conditions
+
+    OK(
+        "if true\n"
+        "print 1\n"
+        "else\n"
+        "print 2\n"
+        "end\n"
+        "if false\n"
+        "print 3\n"
+        "else\n"
+        "print 4\n"
         "end",
-        "8\n"
+        "1\n4\n"
     );
 
-    test(
-        "# main\n"
-        "set x 2\n"
+    // Loops
+
+    OK(
+        "set x 3\n"
         "set ok true\n"
         "while ok\n"
         "subtract x x 1\n"
@@ -74,15 +130,199 @@ int main(void) {
         "0\n"
     );
 
+    // Forward function references
+
+    OK(
+        "get x twice 4\n"
+        "print x\n"
+        "call echo\n"
+        "function twice x\n"
+        "mul x x 2\n"
+        "return x\n"
+        "end\n"
+        "function echo\n"
+        "print 9\n"
+        "return\n"
+        "end",
+        "8\n9\n"
+    );
+
+    // Constructors and instance isolation
+
+    OK(
+        "new p Hero 10\n"
+        "new q Hero 20\n"
+        "p.hit 3\n"
+        "print p.hp\n"
+        "print q.hp\n"
+        "# Hero\n"
+        "set hp 0\n"
+        "function new x\n"
+        "set self.hp x\n"
+        "end\n"
+        "function hit x\n"
+        "sub self.hp self.hp x\n"
+        "end",
+        "7\n20\n"
+    );
+
+    // Entry point resolution
+
     test(
+        "# Later\n"
+        "print 0\n"
         "# main\n"
+        "print 1",
+        "1\n",
+        0
+    );
+
+    // Host callback
+
+    OK(
+        "get x engine.echo ''hi''\n"
+        "print x",
+        "hi\n"
+    );
+
+    // Strict equality
+
+    OK(
+        "eq x ''hi'' ''hi''\n"
+        "print x\n"
+        "eq x true 1\n"
+        "print x",
+        "true\nfalse\n"
+    );
+
+    // Arithmetic and comparison aliases
+
+    const char *op[] = {
+        "add",
+        "sub",
+        "subtract",
+        "mul",
+        "multiply",
+        "div",
+        "divide",
+        "gt",
+        "greaterThan",
+        "ge",
+        "greaterOrEqual",
+        "lt",
+        "lessThan",
+        "le",
+        "lessOrEqual",
+        "eq",
+        "equal"
+    };
+
+    const char *results[] = {
+        "6\n",
+        "2\n",
+        "2\n",
+        "8\n",
+        "8\n",
+        "2\n",
+        "2\n",
+        "true\n",
+        "true\n",
+        "true\n",
+        "true\n",
+        "false\n",
+        "false\n",
+        "false\n",
+        "false\n",
+        "false\n",
+        "false\n"
+    };
+
+    char buf[32768];
+
+    for (int j = 0; j < 17; j++) {
+        snprintf(
+            buf,
+            sizeof buf,
+            "# main\n%s x 4 2\nprint x",
+            op[j]
+        );
+
+        test(buf, results[j], 0);
+    }
+
+    // Compilation errors
+
+    test("# A", "Missing main", 1);
+
+    BAD("# main", "Duplicate");
+
+    BAD(
+        "function f\n"
+        "end\n"
+        "function f\n"
+        "end",
+        "Duplicate"
+    );
+
+    BAD(
+        "function f a a\n"
+        "end",
+        "Duplicate"
+    );
+
+    BAD("if true\n# X", "Invalid module");
+    BAD("end", "Unexpected");
+    BAD("else", "Unexpected");
+    BAD("if true", "unclosed");
+    BAD("return", "Invalid return");
+    BAD("print 'bad'", "apostrophes");
+    BAD("print ''bad", "Unclosed string");
+    BAD("(oops", "Unclosed comment");
+    BAD("print 1 2", "arity");
+    BAD("nope", "Unknown function");
+    BAD("new p Missing", "Unknown module");
+
+    BAD(
+        "new p A 1\n"
+        "# A",
+        "Constructor arity"
+    );
+
+    BAD(
+        "if false\n"
+        "engine.unknown\n"
+        "end",
+        "Unknown API"
+    );
+
+    BAD("engine.echo", "API arity");
+
+    // Runtime errors
+
+    ERR("engine.echo 2", "Host failure");
+    ERR("print x", "Unknown variable");
+
+    ERR(
+        "new p X\n"
+        "p.nope\n"
+        "# X",
+        "Unknown method"
+    );
+
+    ERR("if 1\nend", "boolean");
+    ERR("div x 1 0", "Division");
+    ERR("add x true 1", "numbers");
+    ERR("print 1e9999", "Invalid number");
+
+    // Execution limits
+
+    ERR(
         "while true\n"
         "end",
         "Instruction limit"
     );
 
-    test(
-        "# main\n"
+    ERR(
         "function f\n"
         "f\n"
         "end\n"
@@ -90,8 +330,7 @@ int main(void) {
         "Call limit"
     );
 
-    test(
-        "# main\n"
+    ERR(
         "while true\n"
         "new x A\n"
         "end\n"
@@ -99,44 +338,116 @@ int main(void) {
         "Instance limit"
     );
 
-    test(
-        "# main\n"
+    ERR(
         "while true\n"
         "print 1\n"
         "end",
         "Output limit"
     );
 
-    test(
-        "# main\n"
-        "if false\n"
-        "engine.unknown\n"
+    ERR(
+        "while true\n"
+        "engine.echo ''hello''\n"
         "end",
-        "Unknown API"
+        "String limit"
     );
 
-    test(
+    // Variable limit
+
+    strcpy(buf, "# main\n");
+
+    for (int j = 0; j < 65; j++) {
+        sprintf(
+            buf + strlen(buf),
+            "set x%d 1\n",
+            j
+        );
+    }
+
+    test(buf, "Variable limit", 2);
+
+    // Block limit
+
+    strcpy(buf, "# main\n");
+
+    for (int j = 0; j < 33; j++) {
+        strcat(buf, "if true\n");
+    }
+
+    test(buf, "Block limit", 1);
+
+    // Instruction capacity
+
+    strcpy(buf, "# main\n");
+
+    for (int j = 0; j < 2048; j++) {
+        strcat(buf, "print 1\n");
+    }
+
+    test(buf, "Code limit", 1);
+
+    // Source validation
+
+    T(flow_build(a, "", 65537) < 0);
+    T(flow_build(a, "# main\0", 7) < 0);
+
+    // Source independence
+
+    strcpy(buf, "# main\nprint 7");
+
+    T(flow_build(a, buf, strlen(buf)) > 0);
+
+    buf[0] = 0;
+
+    T(!flow_execute(a, 0));
+    T(!strcmp(flow_execute(a, 1), "7\n"));
+
+    // Bytecode truncation
+
+    size_t size;
+
+    const unsigned char *p = flow_bytes(a, &size);
+
+    for (size_t j = 0; j < size; j++) {
+        T(flow_load(b, p, j) < 0);
+    }
+
+    // Invalid opcode
+
+    memcpy(buf, p, size);
+
+    buf[4] = 99;
+
+    T(flow_load(b, buf, size) < 0);
+
+    // Independent VM ownership
+
+    T(flow_load(b, p, size) > 0);
+
+    flow_destroy(a);
+
+    T(!strcmp(flow_execute(b, 1), "7\n"));
+
+    flow_destroy(b);
+
+    // Playground compatibility
+
+    const char *src =
         "# main\n"
-        "print 'bad'",
-        "two apostrophes"
+        "get x engine.input ''x''\n"
+        "print x\n"
+        "engine.playSound ''ok''";
+
+    T(flow_compile(src, (int)strlen(src)) > 0);
+
+    T(!strcmp(flow_run(), "0\nengine.playSound\n"));
+
+    T(flow_compile("", 0) < 0 && *flow_error());
+
+    printf(
+        "%d scenarios and binary checks passed\n",
+        cases
     );
-
-    test(
-        "# main\n"
-        "(",
-        "Unclosed"
-    );
-
-    test(
-        "# main\n"
-        "div x 1 0",
-        "Division by zero"
-    );
-
-    assert(flow_compile("", 65537) < 0);
-    assert(!flow_run());
-
-    puts("Flow tests passed");
 
     return 0;
 }

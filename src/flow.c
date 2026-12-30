@@ -1,18 +1,15 @@
+#include "flow.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include <setjmp.h>
 
-enum {
-    SIZE = 65536,
-    CODE = 2048,
-    ARGS = 10,
-    DEPTH = 32
-};
+typedef FlowValue V;
 
 enum {
-    MODULE,
+    MOD,
     FN,
     IF,
     ELSE,
@@ -35,7 +32,7 @@ enum {
     GET
 };
 
-static const char *names[] = {
+static const char *ops[] = {
     "#",
     "function",
     "if",
@@ -59,7 +56,7 @@ static const char *names[] = {
     "get"
 };
 
-static const char *aliases[] = {
+static const char *longOps[] = {
     "add",
     "subtract",
     "multiply",
@@ -72,460 +69,764 @@ static const char *aliases[] = {
 };
 
 typedef struct {
-    unsigned char op;
+    int op;
+    int n;
     int line;
     int jump;
-    int n;
-    char *a[ARGS];
-} Inst;
+    char *a[10];
+} Ins;
 
 typedef struct {
     char *name;
     int start;
     int stop;
-} Module;
+} Class;
 
-static Module modules[64];
-static Inst code[CODE];
+typedef struct {
+    char name[64];
+    int n;
+    FlowCallback fn;
+    void *user;
+} Api;
 
-static char pool[SIZE + 1];
-static char output[8192];
-static char error[128];
+typedef struct {
+    int n;
+    char *key[64];
+    V val[64];
+} Scope;
 
-static int count;
-static int total;
-static int line;
-static int entry;
-static int ready;
+typedef struct {
+    int cls;
+    Scope fields;
+} Object;
 
-static jmp_buf trap;
+struct Flow {
+    unsigned char bin[131072];
+    size_t size;
 
-static int same(const char *a, const char *b) {
-    return strcmp(a, b) == 0;
-}
+    Ins code[2048];
+    Class classes[64];
+    Api api[64];
 
-static void check(int ok, const char *message) {
-    if (ok) return;
+    Object objects[128];
+    Scope locals[32];
 
+    int count;
+    int nc;
+    int na;
+    int entry;
+    int ready;
+    int line;
+    int used;
+    int busy;
+
+    unsigned fuel;
+
+    char out[8192];
+    char err[128];
+    char strings[8192];
+
+    size_t len;
+    size_t top;
+
+    jmp_buf trap;
+};
+
+#define EQS(a,b) (strcmp((a),(b)) == 0)
+
+#define REQUIRE(x,msg) do { if (!(x)) fail(v,msg); } while (0)
+
+// Error handling
+
+static void fail(Flow *v, const char *msg) {
     snprintf(
-        error,
-        sizeof error,
+        v->err,
+        sizeof v->err,
         "Line %d: %s",
-        line,
-        message
+        v->line,
+        msg
     );
 
-    longjmp(trap, 1);
+    longjmp(v->trap, 1);
 }
 
-static int module(const char *name) {
-    for (int i = 0; i < total; i++) {
-        if (same(modules[i].name, name)) return i;
-    }
-
-    return -1;
-}
-
-static int method(int m, const char *name) {
-    for (int i = modules[m].start; i < modules[m].stop; i++) {
-        if (code[i].op == FN && same(code[i].a[0], name)) {
-            return i;
-        }
-    }
-
-    return -1;
-}
-
-static int letter(char c) {
-    return (c >= 'a' && c <= 'z')
-        || (c >= 'A' && c <= 'Z');
-}
+// Identifier validation
 
 static int digit(char c) {
     return c >= '0' && c <= '9';
 }
 
-static int id(const char *s) {
-    if (!letter(*s)) return 0;
+static int alpha(char c) {
+    return (c >= 'a' && c <= 'z')
+        || (c >= 'A' && c <= 'Z');
+}
 
-    while (letter(*s) || digit(*s)) s++;
+static int id(const char *s) {
+    if (!s || !alpha(*s)) return 0;
+
+    while (alpha(*s) || digit(*s)) s++;
 
     return !*s;
 }
 
+static int path(const char *s) {
+    if (!alpha(*s)) return 0;
+
+    while (alpha(*s) || digit(*s)) s++;
+
+    return !*s || (*s == '.' && id(s + 1));
+}
+
+// Host API
+
+static int apiIndex(Flow *v, const char *s) {
+    for (int j = 0; j < v->na; j++) {
+        if (EQS(v->api[j].name, s)) return j;
+    }
+
+    return -1;
+}
+
+Flow *flow_create(void) {
+    return calloc(1, sizeof(Flow));
+}
+
+void flow_destroy(Flow *v) {
+    if (v && !v->busy) free(v);
+}
+
+const char *flow_message(const Flow *v) {
+    return v ? v->err : "No VM";
+}
+
+int flow_bind(
+    Flow *v,
+    const char *s,
+    int n,
+    FlowCallback fn,
+    void *user
+) {
+    if (
+        !v ||
+        v->busy ||
+        !s ||
+        !fn ||
+        v->na == 64 ||
+        n < 0 ||
+        n > 9 ||
+        strlen(s) >= 64 ||
+        strncmp(s, "engine.", 7) ||
+        !id(s + 7) ||
+        apiIndex(v, s) >= 0
+    ) {
+        return 0;
+    }
+
+    Api *a = &v->api[v->na++];
+
+    strcpy(a->name, s);
+
+    a->n = n;
+    a->fn = fn;
+    a->user = user;
+
+    return 1;
+}
+
+// Symbol resolution
+
+static int cls(Flow *v, const char *s) {
+    for (int j = 0; j < v->nc; j++) {
+        if (EQS(v->classes[j].name, s)) return j;
+    }
+
+    return -1;
+}
+
+static int method(Flow *v, int m, const char *s) {
+    Class c = v->classes[m];
+
+    for (int j = c.start; j < c.stop; j++) {
+        if (
+            v->code[j].op == FN &&
+            EQS(v->code[j].a[0], s)
+        ) {
+            return j;
+        }
+    }
+
+    return -1;
+}
+
 static int opcode(const char *s) {
-    for (int i = 0; i <= GET; i++) {
-        if (same(s, names[i])) return i;
+    for (int j = 0; j <= GET; j++) {
+        if (EQS(ops[j], s)) return j;
     }
 
-    for (int i = ADD; i <= EQ; i++) {
-        if (same(s, aliases[i - ADD])) return i;
+    for (int j = ADD; j <= EQ; j++) {
+        if (EQS(longOps[j - ADD], s)) return j;
     }
 
-    return -1;
+    return CALL;
 }
 
-static int split(char *s, char **args, int *comment) {
-    int n = 0;
+// Bytecode generation
 
-    while (*s) {
-        if (*comment) {
-            if (*s++ == ')') *comment = 0;
-            continue;
-        }
-
-        if (*s == '(') {
-            *comment = 1;
-            s++;
-            continue;
-        }
-
-        if (strchr(" \t\r", *s)) {
-            s++;
-            continue;
-        }
-
-        check(n <= ARGS, "Too many tokens");
-
-        char *start = s;
-
-        if (*s == 39) {
-            check(s[1] == 39, "Expected two apostrophes");
-
-            s += 2;
-
-            while (*s && !(s[0] == 39 && s[1] == 39)) {
-                s++;
-            }
-
-            check(*s, "Unclosed string");
-
-            *s = 0;
-            s += 2;
-
-            check(
-                !*s || strchr(" \t\r(", *s),
-                "Missing space"
-            );
-        } else {
-            while (*s && !strchr(" \t\r(", *s)) {
-                check(
-                    *s != ')' && *s != 39,
-                    "Unexpected delimiter"
-                );
-
-                s++;
-            }
-
-            if (*s) {
-                if (*s == '(') *comment = 1;
-
-                *s++ = 0;
-            }
-        }
-
-        check(strlen(start) <= 255, "Token too long");
-
-        args[n++] = start;
-    }
-
-    return n;
-}
-
-static const char *api[] = {
-    "engine.createModel",
-    "engine.input",
-    "engine.move",
-    "engine.playSound",
-    "engine.destroyModel"
-};
-
-static int host(char *name) {
-    for (int i = 0; i < 5; i++) {
-        if (same(name, api[i])) return i;
-    }
-
-    return -1;
-}
-
-int flow_compile(const char *source, int size) {
-    ready = 0;
-    total = 0;
-    count = 0;
-    line = 1;
-
-    if (setjmp(trap)) return -1;
-
-    check(size >= 0 && size <= SIZE, "Source limit");
-
-    check(
-        source && !memchr(source, 0, size),
-        "Invalid source"
+static void emit(Flow *v, int b) {
+    REQUIRE(
+        v->size < sizeof v->bin,
+        "Bytecode limit"
     );
 
-    memcpy(pool, source, size);
+    v->bin[v->size++] = (unsigned char)b;
+}
 
-    pool[size] = 0;
+static void compile(
+    Flow *v,
+    const char *s,
+    size_t size
+) {
+    REQUIRE(
+        s && size <= 65536 && !memchr(s, 0, size),
+        "Source limit or NUL"
+    );
 
-    int stack[DEPTH];
-    int depth = 0;
+    const char *end = s + size;
+
     int comment = 0;
 
-    for (char *p = pool, *next; p; p = next, line++) {
-        next = strchr(p, '\n');
+    memcpy(v->bin, "FLW1", 4);
 
-        if (next) *next++ = 0;
+    v->size = 4;
 
-        char *words[ARGS + 1];
+    for (v->line = 1; s < end; v->line++) {
+        int n = 0;
 
-        int n = split(p, words, &comment);
+        char word[11][256];
+
+        while (s < end && *s != '\n') {
+            if (comment) {
+                if (*s++ == ')') comment = 0;
+
+                continue;
+            }
+
+            if (*s == '(') {
+                comment = 1;
+                s++;
+
+                continue;
+            }
+
+            if (strchr(" \t\r", *s)) {
+                s++;
+
+                continue;
+            }
+
+            REQUIRE(n < 11, "Too many tokens");
+
+            const char *start = s;
+
+            if (*s == 39) {
+                REQUIRE(
+                    end - s >= 2 && s[1] == 39,
+                    "Expected two apostrophes"
+                );
+
+                s += 2;
+
+                while (
+                    end - s >= 2 &&
+                    *s != '\n' &&
+                    !(s[0] == 39 && s[1] == 39)
+                ) {
+                    s++;
+                }
+
+                REQUIRE(
+                    end - s >= 2 &&
+                    s[0] == 39 &&
+                    s[1] == 39,
+                    "Unclosed string"
+                );
+
+                s += 2;
+
+                REQUIRE(
+                    s == end || strchr(" \t\r\n(", *s),
+                    "Missing space"
+                );
+            } else {
+                while (
+                    s < end &&
+                    !strchr(" \t\r\n(", *s)
+                ) {
+                    REQUIRE(
+                        *s != ')' && *s != 39,
+                        "Unexpected delimiter"
+                    );
+
+                    s++;
+                }
+            }
+
+            size_t len = (size_t)(s - start);
+
+            REQUIRE(len <= 255, "Token limit");
+
+            memcpy(word[n], start, len);
+
+            word[n++][len] = 0;
+        }
+
+        if (s < end) s++;
 
         if (!n) continue;
 
-        int op = opcode(words[0]);
+        int op = opcode(word[0]);
 
-        if (op == MODULE) {
-            check(
-                !depth && n == 2 && id(words[1]),
+        int k = op == CALL && !EQS(word[0], "call")
+            ? 0
+            : 1;
+
+        REQUIRE(n - k <= 10, "Argument limit");
+
+        emit(v, op);
+        emit(v, n - k);
+        emit(v, v->line);
+        emit(v, v->line >> 8);
+
+        for (; k < n; k++) {
+            char *p = word[k];
+
+            if (*p == 39) p[strlen(p) - 2] = 0;
+
+            do {
+                emit(v, *p);
+            } while (*p++);
+        }
+    }
+
+    REQUIRE(!comment, "Unclosed comment");
+
+    emit(v, 255);
+}
+
+// Bytecode validation and linking
+
+static int linkCode(Flow *v) {
+    unsigned char *p = v->bin + 4;
+    unsigned char *end = v->bin + v->size;
+
+    int stack[32];
+    int depth = 0;
+
+    v->count = 0;
+    v->nc = 0;
+
+    REQUIRE(
+        v->size >= 5 && !memcmp(v->bin, "FLW1", 4),
+        "Bad header"
+    );
+
+    while (p < end && *p != 255) {
+        REQUIRE(
+            end - p >= 4 && v->count < 2048,
+            "Code limit or truncation"
+        );
+
+        int pc = v->count++;
+
+        Ins *i = &v->code[pc];
+
+        int op = p[0];
+        int n = p[1];
+
+        v->line = p[2] + 256 * p[3];
+
+        p += 4;
+
+        REQUIRE(
+            op <= GET && n <= 10 && v->line,
+            "Bad instruction"
+        );
+
+        *i = (Ins){
+            .op = op,
+            .n = n,
+            .line = v->line
+        };
+
+        for (int j = 0; j < n; j++) {
+            unsigned char *z = memchr(
+                p,
+                0,
+                (size_t)(end - p)
+            );
+
+            REQUIRE(
+                z && z > p && z - p <= 255,
+                "Bad token"
+            );
+
+            i->a[j] = (char *)p;
+
+            p = z + 1;
+        }
+
+        char **a = i->a;
+
+        if (op == MOD) {
+            REQUIRE(
+                !depth && n == 1 && id(a[0]),
                 "Invalid module"
             );
 
-            check(
-                total < 64 && module(words[1]) < 0,
+            REQUIRE(
+                v->nc < 64 && cls(v, a[0]) < 0,
                 "Duplicate or excess module"
             );
 
-            if (total) modules[total - 1].stop = count;
+            if (v->nc) {
+                v->classes[v->nc - 1].stop = pc;
+            }
 
-            modules[total++] = (Module){
-                words[1],
-                count,
-                count
+            v->classes[v->nc++] = (Class){
+                a[0],
+                pc + 1,
+                pc + 1
             };
 
             continue;
         }
 
-        check(
-            total && count < CODE,
-            "Missing module or code limit"
-        );
-
-        int pc = count++;
-
-        Inst *i = &code[pc];
-
-        *i = (Inst){
-            .op = op < 0 ? CALL : op,
-            .line = line
-        };
-
-        for (int j = op < 0 ? 0 : 1; j < n; j++) {
-            check(i->n < ARGS, "Too many arguments");
-
-            i->a[i->n++] = words[j];
-        }
-
-        n = i->n;
+        REQUIRE(v->nc, "Missing module");
 
         if (op == FN || op == IF || op == WHILE) {
-            check(depth < DEPTH, "Block limit");
+            REQUIRE(depth < 32, "Block limit");
 
             if (op == FN) {
-                check(!depth && n, "Invalid function");
+                REQUIRE(
+                    !depth && n,
+                    "Invalid function"
+                );
 
-                modules[total - 1].stop = pc;
+                v->classes[v->nc - 1].stop = pc;
 
-                check(
-                    method(total - 1, i->a[0]) < 0,
+                REQUIRE(
+                    method(v, v->nc - 1, a[0]) < 0,
                     "Duplicate function"
                 );
 
                 for (int j = 0; j < n; j++) {
-                    check(id(i->a[j]), "Invalid signature");
+                    REQUIRE(
+                        id(a[j]),
+                        "Invalid signature"
+                    );
+
+                    for (int k = 1; k < j; k++) {
+                        REQUIRE(
+                            !EQS(a[j], a[k]),
+                            "Duplicate parameter"
+                        );
+                    }
                 }
             } else {
-                check(n == 1, "Expected condition");
+                REQUIRE(n == 1, "Expected condition");
             }
 
             stack[depth++] = pc;
         } else if (op == ELSE || op == END) {
-            check(depth && !n, "Unexpected block delimiter");
+            REQUIRE(
+                depth && !n,
+                "Unexpected delimiter"
+            );
 
             int top = stack[--depth];
 
-            Inst *b = &code[top];
+            Ins *b = &v->code[top];
 
-            b->jump = count;
+            b->jump = pc + 1;
 
             if (op == ELSE) {
-                check(b->op == IF, "Unexpected else");
+                REQUIRE(b->op == IF, "Unexpected else");
 
                 stack[depth++] = pc;
             } else if (b->op == WHILE) {
                 i->jump = top + 1;
             }
         } else if (op == RET) {
-            check(
-                depth && code[stack[0]].op == FN && n <= 1,
+            REQUIRE(
+                depth &&
+                v->code[stack[0]].op == FN &&
+                n <= 1,
                 "Invalid return"
             );
-        } else if (op == NEW || op == GET) {
-            check(n >= 2, "Missing arguments");
-        } else if (op == CALL || op < 0) {
-            check(n, "Missing method");
+        } else if (op == GET || op == NEW) {
+            REQUIRE(n >= 2, "Missing arguments");
+        } else if (op == CALL) {
+            REQUIRE(n, "Missing function");
         } else {
-            check(
+            REQUIRE(
                 n == (op == SET ? 2 : op == PRINT ? 1 : 3),
                 "Wrong arity"
             );
         }
+
+        if (
+            op == NEW ||
+            op == GET ||
+            op == SET ||
+            (op >= ADD && op <= EQ)
+        ) {
+            REQUIRE(path(a[0]), "Invalid target");
+        }
     }
 
-    check(!comment && !depth, "Unclosed comment or block");
+    REQUIRE(
+        p < end && p == end - 1 && !depth,
+        "Truncated or unclosed block"
+    );
 
-    entry = module("main");
+    v->entry = cls(v, "main");
 
-    check(entry >= 0, "Missing main");
+    REQUIRE(v->entry >= 0, "Missing main");
 
-    modules[total - 1].stop = count;
+    v->classes[v->nc - 1].stop = v->count;
 
-    for (int m = 0; m < total; m++) {
-        for (int j = modules[m].start; j < modules[m].stop; j++) {
-            Inst *i = &code[j];
+    for (int m = 0; m < v->nc; m++) {
+        Class c = v->classes[m];
 
-            line = i->line;
+        for (int j = c.start; j < c.stop; j++) {
+            Ins *i = &v->code[j];
+
+            v->line = i->line;
 
             if (i->op == NEW) {
-                i->jump = module(i->a[1]);
+                i->jump = cls(v, i->a[1]);
 
-                check(i->jump >= 0, "Unknown module");
+                REQUIRE(
+                    i->jump >= 0,
+                    "Unknown module"
+                );
+
+                int f = method(v, i->jump, "new");
+
+                REQUIRE(
+                    i->n - 2 == (f < 0 ? 0 : v->code[f].n - 1),
+                    "Constructor arity"
+                );
             }
 
-            if (i->op != CALL && i->op != GET) continue;
+            if (i->op != CALL && i->op != GET) {
+                continue;
+            }
 
             int k = i->op == GET;
 
             char *s = i->a[k];
 
+            REQUIRE(path(s), "Invalid call");
+
             if (!strncmp(s, "engine.", 7)) {
-                int h = host(s);
+                int h = apiIndex(v, s);
 
-                check(h >= 0, "Unknown API");
+                REQUIRE(h >= 0, "Unknown API");
 
-                check(
-                    i->n - k - 1 == (h == 2 ? 4 : 1),
+                REQUIRE(
+                    v->api[h].n == i->n - k - 1,
                     "Wrong API arity"
                 );
-            } else if (!strchr(s, '.') || !strncmp(s, "self.", 5)) {
-                int f = method(m, strchr(s, '.') ? s + 5 : s);
 
-                check(f >= 0, "Unknown function");
+                i->jump = h + 1;
+            } else if (
+                !strchr(s, '.') ||
+                !strncmp(s, "self.", 5)
+            ) {
+                int f = method(
+                    v,
+                    m,
+                    strchr(s, '.') ? s + 5 : s
+                );
 
-                check(
-                    code[f].n == i->n - k,
+                REQUIRE(f >= 0, "Unknown function");
+
+                REQUIRE(
+                    v->code[f].n == i->n - k,
                     "Wrong arity"
                 );
             }
         }
     }
 
-    ready = 1;
+    v->ready = 1;
 
-    return count;
+    return v->count;
 }
 
-enum {
-    NIL,
-    NUM,
-    BOOL,
-    STR,
-    OBJ
-};
+// Compiler public API
 
-typedef struct {
-    int type;
-    double num;
-    char *text;
-} Value;
+static int prepare(
+    Flow *v,
+    const void *data,
+    size_t size,
+    int binary
+) {
+    if (!v || v->busy) return -1;
 
-typedef struct {
-    int n;
-    char key[64][256];
-    Value val[64];
-} Scope;
+    v->ready = 0;
+    v->err[0] = 0;
+    v->line = 1;
 
-typedef struct {
-    int m;
-    Scope fields;
-} Object;
+    if (setjmp(v->trap)) return -1;
 
-static Object objects[128];
-static Scope frames[DEPTH];
+    if (binary) {
+        REQUIRE(
+            data && size <= sizeof v->bin,
+            "Bytecode limit"
+        );
 
-static int used;
-static int budget;
-static int length;
+        memmove(v->bin, data, size);
 
-static Value *slot(Scope *s, const char *name, int write) {
-    check(
-        id(name) && strlen(name) <= 255,
-        "Invalid name"
-    );
-
-    for (int j = 0; j < s->n; j++) {
-        if (same(s->key[j], name)) return &s->val[j];
+        v->size = size;
+    } else {
+        compile(v, data, size);
     }
 
-    check(write, "Unknown variable");
-    check(s->n < 64, "Variable limit");
+    return linkCode(v);
+}
 
-    strcpy(s->key[s->n], name);
+int flow_build(
+    Flow *v,
+    const char *s,
+    size_t n
+) {
+    return prepare(v, s, n, 0);
+}
+
+int flow_load(
+    Flow *v,
+    const void *p,
+    size_t n
+) {
+    return prepare(v, p, n, 1);
+}
+
+const unsigned char *flow_bytes(
+    const Flow *v,
+    size_t *n
+) {
+    if (n) {
+        *n = v && v->ready ? v->size : 0;
+    }
+
+    return v && v->ready ? v->bin : NULL;
+}
+
+// Memory management
+
+static V *slot(
+    Flow *v,
+    Scope *s,
+    char *key,
+    int write
+) {
+    REQUIRE(id(key), "Invalid name");
+
+    for (int j = 0; j < s->n; j++) {
+        if (EQS(s->key[j], key)) {
+            return &s->val[j];
+        }
+    }
+
+    REQUIRE(write, "Unknown variable");
+    REQUIRE(s->n < 64, "Variable limit");
+
+    s->key[s->n] = key;
 
     return &s->val[s->n++];
 }
 
-static Value *ref(Scope *s, int self, char *name, int write) {
-    char *dot = strchr(name, '.');
+static int receiver(
+    Flow *v,
+    Scope *s,
+    int self,
+    char *key
+) {
+    char name[256];
 
-    if (!dot) return slot(s, name, write);
+    size_t n = strcspn(key, ".");
 
-    char key[256];
+    memcpy(name, key, n);
 
-    int n = (int)(dot - name);
+    name[n] = 0;
 
-    memcpy(key, name, n);
+    if (EQS(name, "self")) return self;
 
-    key[n] = 0;
+    V x = *slot(v, s, name, 0);
 
-    int o = self;
+    REQUIRE(
+        x.type == FLOW_OBJECT,
+        "Expected instance"
+    );
 
-    if (!same(key, "self")) {
-        Value v = *slot(s, key, 0);
+    return (int)x.number;
+}
 
-        check(v.type == OBJ, "Expected instance");
+static V *ref(
+    Flow *v,
+    Scope *s,
+    int self,
+    char *key,
+    int write
+) {
+    char *dot = strchr(key, '.');
 
-        o = (int)v.num;
+    if (!dot) return slot(v, s, key, write);
+
+    int o = receiver(v, s, self, key);
+
+    return slot(
+        v,
+        &v->objects[o].fields,
+        dot + 1,
+        write
+    );
+}
+
+// Value resolution
+
+static V num(Flow *v, double x) {
+    REQUIRE(isfinite(x), "Invalid number");
+
+    return (V){FLOW_NUMBER, x, NULL};
+}
+
+static V readVal(
+    Flow *v,
+    Scope *s,
+    int self,
+    char *a
+) {
+    if (*a == 39 && a[1] == 39) {
+        return (V){FLOW_STRING, 0, a + 2};
     }
 
-    return slot(&objects[o].fields, dot + 1, write);
-}
+    if (EQS(a, "null")) {
+        return (V){0};
+    }
 
-static Value number(double x) {
-    check(isfinite(x), "Invalid number");
+    if (EQS(a, "self")) {
+        return (V){FLOW_OBJECT, self, NULL};
+    }
 
-    return (Value){NUM, x, NULL};
-}
-
-static Value readval(Scope *s, int self, char *a) {
-    if (*a == 39) return (Value){STR, 0, a + 2};
-
-    if (same(a, "null")) return (Value){0};
-
-    if (same(a, "self")) return (Value){OBJ, self, NULL};
-
-    if (same(a, "true") || same(a, "false")) {
-        return (Value){BOOL, same(a, "true"), NULL};
+    if (EQS(a, "true") || EQS(a, "false")) {
+        return (V){
+            FLOW_BOOL,
+            EQS(a, "true"),
+            NULL
+        };
     }
 
     if (digit(*a) || *a == '-') {
@@ -533,70 +834,52 @@ static Value readval(Scope *s, int self, char *a) {
 
         double x = strtod(a, &end);
 
-        check(!*end && end != a, "Invalid number");
+        REQUIRE(
+            !*end && end != a,
+            "Invalid number"
+        );
 
-        return number(x);
+        return num(v, x);
     }
 
-    return *ref(s, self, a, 0);
+    return *ref(v, s, self, a, 0);
 }
 
-static void print(Value v) {
-    char buf[64];
+// Arithmetic and comparison
 
-    snprintf(buf, sizeof buf, "%.15g", v.num);
-
-    char *text = v.type == STR ? v.text
-        : v.type == NUM ? buf
-        : v.type == BOOL ? (v.num ? "true" : "false")
-        : v.type == OBJ ? "instance"
-        : "null";
-
-    int n = snprintf(
-        output + length,
-        sizeof output - length,
-        "%s\n",
-        text
-    );
-
-    check(
-        n >= 0 && n < (int)sizeof output - length,
-        "Output limit"
-    );
-
-    length += n;
-}
-
-static Value operation(int op, Value a, Value b) {
-    double x = a.num;
-    double y = b.num;
+static V calc(Flow *v, int op, V a, V b) {
+    double x = a.number;
+    double y = b.number;
 
     if (op == EQ) {
-        return (Value){
-            BOOL,
+        return (V){
+            FLOW_BOOL,
             a.type == b.type &&
-                (a.type == STR ? same(a.text, b.text) : x == y),
+                (a.type == FLOW_STRING
+                    ? EQS(a.text, b.text)
+                    : x == y),
             NULL
         };
     }
 
-    check(
-        a.type == NUM && b.type == NUM,
+    REQUIRE(
+        a.type == FLOW_NUMBER &&
+        b.type == FLOW_NUMBER,
         "Expected numbers"
     );
 
-    if (op == ADD) return number(x + y);
-    if (op == SUB) return number(x - y);
-    if (op == MUL) return number(x * y);
+    if (op == ADD) return num(v, x + y);
+    if (op == SUB) return num(v, x - y);
+    if (op == MUL) return num(v, x * y);
 
     if (op == DIV) {
-        check(y != 0, "Division by zero");
+        REQUIRE(y != 0, "Division by zero");
 
-        return number(x / y);
+        return num(v, x / y);
     }
 
-    return (Value){
-        BOOL,
+    return (V){
+        FLOW_BOOL,
         op == GT ? x > y
             : op == GE ? x >= y
             : op == LT ? x < y
@@ -605,27 +888,123 @@ static Value operation(int op, Value a, Value b) {
     };
 }
 
-static Value execute(int self, int f, Value *args, int n, int d) {
-    check(d < DEPTH, "Call limit");
+// Output
 
-    int m = objects[self].m;
+static void printVal(Flow *v, V x) {
+    char buf[64];
 
-    Scope *s = &objects[self].fields;
+    snprintf(
+        buf,
+        sizeof buf,
+        "%.15g",
+        x.number
+    );
 
-    int pc = modules[m].start;
-    int stop = modules[m].stop;
+    const char *s = x.type == FLOW_STRING
+        ? x.text
+        : x.type == FLOW_NUMBER
+        ? buf
+        : x.type == FLOW_BOOL
+        ? (x.number ? "true" : "false")
+        : x.type == FLOW_OBJECT
+        ? "instance"
+        : "null";
+
+    size_t left = sizeof v->out - v->len;
+
+    int n = snprintf(
+        v->out + v->len,
+        left,
+        "%s\n",
+        s
+    );
+
+    REQUIRE(
+        n >= 0 && (size_t)n < left,
+        "Output limit"
+    );
+
+    v->len += (size_t)n;
+}
+
+// Host callback execution
+
+static V invoke(
+    Flow *v,
+    int index,
+    V *args,
+    int n
+) {
+    Api *a = &v->api[index];
+
+    V r = {0};
+
+    REQUIRE(
+        a->fn(a->user, args, n, &r),
+        "Host failure"
+    );
+
+    REQUIRE(
+        r.type >= FLOW_NULL &&
+        r.type <= FLOW_STRING &&
+        isfinite(r.number),
+        "Invalid result"
+    );
+
+    if (r.type == FLOW_STRING) {
+        REQUIRE(r.text, "Missing string");
+
+        size_t len = strlen(r.text) + 1;
+
+        REQUIRE(
+            len <= sizeof v->strings - v->top,
+            "String limit"
+        );
+
+        char *dst = v->strings + v->top;
+
+        memcpy(dst, r.text, len);
+
+        r.text = dst;
+        v->top += len;
+    }
+
+    return r;
+}
+
+// Virtual machine
+
+static V execute(
+    Flow *v,
+    int self,
+    int f,
+    V *args,
+    int n,
+    int d
+) {
+    REQUIRE(d < 32, "Call limit");
+
+    int m = v->objects[self].cls;
+
+    Scope *s = &v->objects[self].fields;
+
+    int pc = v->classes[m].start;
+    int stop = v->classes[m].stop;
 
     if (f >= 0) {
-        Inst *fn = &code[f];
+        Ins *fn = &v->code[f];
 
-        check(n == fn->n - 1, "Wrong arity");
+        REQUIRE(
+            n == fn->n - 1,
+            "Wrong arity"
+        );
 
-        s = &frames[d];
+        s = &v->locals[d];
 
         s->n = 0;
 
         for (int j = 0; j < n; j++) {
-            *slot(s, fn->a[j + 1], 1) = args[j];
+            *slot(v, s, fn->a[j + 1], 1) = args[j];
         }
 
         pc = f + 1;
@@ -633,11 +1012,13 @@ static Value execute(int self, int f, Value *args, int n, int d) {
     }
 
     while (pc < stop) {
-        Inst *i = &code[pc++];
+        Ins *i = &v->code[pc++];
 
-        line = i->line;
+        v->line = i->line;
 
-        check(budget-- > 0, "Instruction limit");
+        REQUIRE(v->fuel, "Instruction limit");
+
+        v->fuel--;
 
         char **a = i->a;
 
@@ -657,108 +1038,124 @@ static Value execute(int self, int f, Value *args, int n, int d) {
 
         if (op == RET) {
             return i->n
-                ? readval(s, self, a[0])
-                : (Value){0};
+                ? readVal(v, s, self, a[0])
+                : (V){0};
         }
 
         if (op == IF || op == WHILE) {
-            Value v = readval(s, self, a[0]);
+            V x = readVal(v, s, self, a[0]);
 
-            check(v.type == BOOL, "Expected boolean");
+            REQUIRE(
+                x.type == FLOW_BOOL,
+                "Expected boolean"
+            );
 
-            if (!v.num) pc = i->jump;
+            if (!x.number) pc = i->jump;
 
             continue;
         }
 
         if (op == PRINT) {
-            print(readval(s, self, a[0]));
+            printVal(
+                v,
+                readVal(v, s, self, a[0])
+            );
 
             continue;
         }
 
-        Value result = {0};
+        V r = {0};
 
         if (op == SET) {
-            result = readval(s, self, a[1]);
+            r = readVal(v, s, self, a[1]);
         } else if (op >= ADD && op <= EQ) {
-            Value x = readval(s, self, a[1]);
+            V x = readVal(v, s, self, a[1]);
 
-            result = operation(
+            r = calc(
+                v,
                 op,
                 x,
-                readval(s, self, a[2])
+                readVal(v, s, self, a[2])
             );
         } else {
             int k = op == CALL ? 0 : 1;
 
             char *name = a[k++];
 
-            Value params[ARGS];
+            V params[10] = {0};
 
             int argc = i->n - k;
 
             for (int j = 0; j < argc; j++) {
-                params[j] = readval(s, self, a[k + j]);
+                params[j] = readVal(
+                    v,
+                    s,
+                    self,
+                    a[k + j]
+                );
             }
 
-            int h = host(name);
-
             if (op == NEW) {
-                check(used < 128, "Instance limit");
+                REQUIRE(
+                    v->used < 128,
+                    "Instance limit"
+                );
 
-                int o = used++;
+                int o = v->used++;
 
-                objects[o].m = i->jump;
-                objects[o].fields.n = 0;
+                v->objects[o].cls = i->jump;
+                v->objects[o].fields.n = 0;
 
-                int ctor = method(i->jump, "new");
+                int ctor = method(v, i->jump, "new");
 
-                check(ctor >= 0 || !argc, "No constructor");
-
-                execute(o, -1, NULL, 0, d + 1);
+                execute(
+                    v,
+                    o,
+                    -1,
+                    NULL,
+                    0,
+                    d + 1
+                );
 
                 if (ctor >= 0) {
-                    execute(o, ctor, params, argc, d + 1);
+                    execute(
+                        v,
+                        o,
+                        ctor,
+                        params,
+                        argc,
+                        d + 1
+                    );
                 }
 
-                result = (Value){OBJ, o, NULL};
-            } else if (h >= 0) {
-                if (h == 0) {
-                    result = params[0];
-                } else if (h == 1) {
-                    result = number(0);
-                } else {
-                    print((Value){STR, 0, name});
-                }
+                r = (V){FLOW_OBJECT, o, NULL};
+            } else if (i->jump) {
+                r = invoke(
+                    v,
+                    i->jump - 1,
+                    params,
+                    argc
+                );
             } else {
-                int o = self;
-
                 char *dot = strchr(name, '.');
 
-                if (dot) {
-                    char key[256];
+                int o = dot
+                    ? receiver(v, s, self, name)
+                    : self;
 
-                    int len = (int)(dot - name);
+                int fn = method(
+                    v,
+                    v->objects[o].cls,
+                    dot ? dot + 1 : name
+                );
 
-                    memcpy(key, name, len);
+                REQUIRE(
+                    fn >= 0,
+                    "Unknown method"
+                );
 
-                    key[len] = 0;
-
-                    Value v = readval(s, self, key);
-
-                    check(v.type == OBJ, "Expected instance");
-
-                    o = (int)v.num;
-
-                    name = dot + 1;
-                }
-
-                int fn = method(objects[o].m, name);
-
-                check(fn >= 0, "Unknown method");
-
-                result = execute(
+                r = execute(
+                    v,
                     o,
                     fn,
                     params,
@@ -767,37 +1164,119 @@ static Value execute(int self, int f, Value *args, int n, int d) {
                 );
             }
 
-            line = i->line;
+            v->line = i->line;
 
             if (op == CALL) continue;
         }
 
-        *ref(s, self, a[0], 1) = result;
+        *ref(v, s, self, a[0], 1) = r;
     }
 
-    return (Value){0};
+    return (V){0};
 }
 
-const char *flow_error(void) {
-    return error;
+// Runtime public API
+
+const char *flow_execute(
+    Flow *v,
+    unsigned budget
+) {
+    if (!v || v->busy) return NULL;
+
+    if (setjmp(v->trap)) {
+        v->busy = 0;
+
+        return NULL;
+    }
+
+    REQUIRE(v->ready, "No compiled program");
+
+    v->busy = 1;
+    v->fuel = budget;
+
+    v->len = 0;
+    v->top = 0;
+
+    v->out[0] = 0;
+    v->err[0] = 0;
+
+    v->used = 1;
+
+    v->objects[0].cls = v->entry;
+    v->objects[0].fields.n = 0;
+
+    execute(v, 0, -1, NULL, 0, 0);
+
+    v->busy = 0;
+
+    return v->out;
+}
+
+// Playground compatibility
+
+static Flow *web;
+
+static int demo(
+    void *user,
+    const V *args,
+    int n,
+    V *r
+) {
+    (void)n;
+
+    char *name = user;
+
+    if (EQS(name, "engine.createModel")) {
+        *r = args[0];
+    } else if (EQS(name, "engine.input")) {
+        r->type = FLOW_NUMBER;
+    } else {
+        printVal(
+            web,
+            (V){FLOW_STRING, 0, name}
+        );
+    }
+
+    return 1;
+}
+
+int flow_compile(
+    const char *source,
+    int size
+) {
+    if (!web) {
+        web = flow_create();
+
+        char *names[] = {
+            "engine.createModel",
+            "engine.input",
+            "engine.move",
+            "engine.playSound",
+            "engine.destroyModel"
+        };
+
+        for (int j = 0; j < 5; j++) {
+            flow_bind(
+                web,
+                names[j],
+                j == 2 ? 4 : 1,
+                demo,
+                names[j]
+            );
+        }
+    }
+
+    return flow_build(
+        web,
+        source,
+        (size_t)size
+    );
 }
 
 const char *flow_run(void) {
-    if (setjmp(trap)) return NULL;
+    return flow_execute(web, 100000);
+}
 
-    check(ready, "No compiled program");
-
-    budget = 100000;
-    length = 0;
-
-    output[0] = 0;
-
-    used = 1;
-
-    objects[0].m = entry;
-    objects[0].fields.n = 0;
-
-    execute(0, -1, NULL, 0, 0);
-
-    return output;
+const char *flow_error(void) {
+    return flow_message(web);
 }
