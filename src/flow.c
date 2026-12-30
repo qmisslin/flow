@@ -1,4 +1,7 @@
+// Flow runtime profiles
 #include "flow.h"
+#include <stdint.h>
+#include <limits.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -85,14 +88,17 @@ typedef struct {
 typedef struct {
     char name[64];
     int n;
+    unsigned cost;
+    char signature[10];
+    char result;
     FlowCallback fn;
     void *user;
 } Api;
 
 typedef struct {
     int n;
-    char *key[64];
-    V val[64];
+    char **key;
+    V *val;
 } Scope;
 
 typedef struct {
@@ -101,15 +107,33 @@ typedef struct {
 } Object;
 
 struct Flow {
-    unsigned char bin[131072];
+    FlowConfig cfg;
+
+    int running;
+    int freeHead;
+
+    int *links;
+
+    char *scratch;
+
+    unsigned hosts;
+
+    unsigned char *bin;
+
     size_t size;
 
-    Ins code[2048];
-    Class classes[64];
-    Api api[64];
+    Ins *code;
+    Class *classes;
+    Api *api;
+    Object *objects;
+    Scope *locals;
 
-    Object objects[128];
-    Scope locals[32];
+    int *stack;
+
+    char *out;
+    char *strings;
+
+    char err[128];
 
     int count;
     int nc;
@@ -122,9 +146,7 @@ struct Flow {
 
     unsigned fuel;
 
-    char out[8192];
-    char err[128];
-    char strings[8192];
+
 
     size_t len;
     size_t top;
@@ -187,8 +209,124 @@ static int apiIndex(Flow *v, const char *s) {
     return -1;
 }
 
+FlowConfig flow_defaults(void) {
+    return (FlowConfig){
+        .memory = 2097152,
+        .source = 65536,
+        .binary = 131072,
+        .code = 2048,
+        .classes = 64,
+        .bindings = 64,
+        .objects = 128,
+        .slots = 64,
+        .calls = 32,
+        .blocks = 32,
+        .output = 8192,
+        .strings = 8192,
+        .fuel = 100000,
+        .hosts = 4096
+    };
+}
+
+static size_t layout(Flow *v, FlowConfig c) {
+    if (
+        !c.source ||
+        c.binary < 5 ||
+        !c.code ||
+        !c.classes ||
+        !c.objects ||
+        !c.slots ||
+        !c.calls ||
+        c.calls > 64 ||
+        !c.blocks ||
+        !c.output ||
+        c.memory > INT_MAX
+    ) {
+        return 0;
+    }
+
+    size_t at = sizeof(Flow);
+
+    size_t align = _Alignof(max_align_t);
+
+    if (
+        at > c.memory ||
+        c.objects > INT_MAX - c.calls
+    ) {
+        return 0;
+    }
+
+    size_t scopes = (size_t)c.objects + c.calls;
+
+    if (c.slots > c.memory / scopes) {
+        return 0;
+    }
+
+    size_t cells = scopes * c.slots;
+
+    char **keys = NULL;
+
+    V *values = NULL;
+
+#define PART(field,count,type) do { \
+    at = (at + align - 1) / align * align; \
+    if (at > c.memory || (count) > (c.memory - at) / sizeof(type)) return 0; \
+    if (v) field = (type *)((unsigned char *)v + at); \
+    at += (size_t)(count) * sizeof(type); \
+} while (0)
+
+    PART(v->code, c.code, Ins);
+    PART(v->classes, c.classes, Class);
+    PART(v->objects, c.objects, Object);
+    PART(v->locals, c.calls, Scope);
+    PART(v->stack, c.blocks, int);
+    PART(v->api, c.bindings, Api);
+
+    PART(keys, cells, char *);
+    PART(values, cells, V);
+
+    PART(v->bin, c.binary, unsigned char);
+    PART(v->out, c.output, char);
+    PART(v->strings, c.strings, char);
+    PART(v->scratch, c.strings, char);
+    PART(v->links, c.objects, int);
+
+#undef PART
+
+    if (v) {
+        v->cfg = c;
+
+        for (size_t j = 0; j < scopes; j++) {
+            Scope *s = j < c.objects
+                ? &v->objects[j].fields
+                : &v->locals[j - c.objects];
+
+            s->key = keys + j * c.slots;
+            s->val = values + j * c.slots;
+        }
+    }
+
+    return at;
+}
+
+size_t flow_required(FlowConfig config) {
+    return layout(NULL, config);
+}
+
+Flow *flow_open(FlowConfig config) {
+    size_t size = layout(NULL, config);
+
+    if (!size) return NULL;
+
+    Flow *v = calloc(1, size);
+
+    if (v) layout(v, config);
+
+    return v;
+}
+
 Flow *flow_create(void) {
-    return calloc(1, sizeof(Flow));
+    return flow_open(flow_defaults());
 }
 
 void flow_destroy(Flow *v) {
@@ -211,7 +349,7 @@ int flow_bind(
         v->busy ||
         !s ||
         !fn ||
-        v->na == 64 ||
+        (unsigned)v->na >= v->cfg.bindings || v->ready ||
         n < 0 ||
         n > 9 ||
         strlen(s) >= 64 ||
@@ -227,6 +365,9 @@ int flow_bind(
     strcpy(a->name, s);
 
     a->n = n;
+    a->cost = 0;
+    a->result = '*';
+    memset(a->signature, '*', n);
     a->fn = fn;
     a->user = user;
 
@@ -274,7 +415,7 @@ static int opcode(const char *s) {
 
 static void emit(Flow *v, int b) {
     REQUIRE(
-        v->size < sizeof v->bin,
+        v->size < v->cfg.binary,
         "Bytecode limit"
     );
 
@@ -287,7 +428,7 @@ static void compile(
     size_t size
 ) {
     REQUIRE(
-        s && size <= 65536 && !memchr(s, 0, size),
+        s && size <= v->cfg.source && !memchr(s, 0, size),
         "Source limit or NUL"
     );
 
@@ -392,6 +533,7 @@ static void compile(
 
         REQUIRE(n - k <= 10, "Argument limit");
 
+        REQUIRE(v->line <= 65535, "Line limit");
         emit(v, op);
         emit(v, n - k);
         emit(v, v->line);
@@ -419,7 +561,7 @@ static int linkCode(Flow *v) {
     unsigned char *p = v->bin + 4;
     unsigned char *end = v->bin + v->size;
 
-    int stack[32];
+    int *stack = v->stack;
     int depth = 0;
 
     v->count = 0;
@@ -432,7 +574,7 @@ static int linkCode(Flow *v) {
 
     while (p < end && *p != 255) {
         REQUIRE(
-            end - p >= 4 && v->count < 2048,
+            end - p >= 4 && (unsigned)v->count < v->cfg.code,
             "Code limit or truncation"
         );
 
@@ -484,7 +626,7 @@ static int linkCode(Flow *v) {
             );
 
             REQUIRE(
-                v->nc < 64 && cls(v, a[0]) < 0,
+                (unsigned)v->nc < v->cfg.classes && cls(v, a[0]) < 0,
                 "Duplicate or excess module"
             );
 
@@ -504,7 +646,7 @@ static int linkCode(Flow *v) {
         REQUIRE(v->nc, "Missing module");
 
         if (op == FN || op == IF || op == WHILE) {
-            REQUIRE(depth < 32, "Block limit");
+            REQUIRE((unsigned)depth < v->cfg.blocks, "Block limit");
 
             if (op == FN) {
                 REQUIRE(
@@ -676,6 +818,7 @@ static int prepare(
     if (!v || v->busy) return -1;
 
     v->ready = 0;
+    v->running = 0;
     v->err[0] = 0;
     v->line = 1;
 
@@ -683,7 +826,7 @@ static int prepare(
 
     if (binary) {
         REQUIRE(
-            data && size <= sizeof v->bin,
+            data && size <= v->cfg.binary,
             "Bytecode limit"
         );
 
@@ -741,7 +884,7 @@ static V *slot(
     }
 
     REQUIRE(write, "Unknown variable");
-    REQUIRE(s->n < 64, "Variable limit");
+    REQUIRE((unsigned)s->n < v->cfg.slots, "Variable limit");
 
     s->key[s->n] = key;
 
@@ -910,7 +1053,7 @@ static void printVal(Flow *v, V x) {
         ? "instance"
         : "null";
 
-    size_t left = sizeof v->out - v->len;
+    size_t left = v->cfg.output - v->len;
 
     int n = snprintf(
         v->out + v->len,
@@ -927,7 +1070,114 @@ static void printVal(Flow *v, V x) {
     v->len += (size_t)n;
 }
 
-// Host callback execution
+// Host callback registration
+
+int flow_register(
+    Flow *v,
+    const char *name,
+    const char *sig,
+    char result,
+    unsigned cost,
+    FlowCallback fn,
+    void *user
+) {
+    if (
+        !sig ||
+        !result ||
+        !strchr("nsbv", result)
+    ) {
+        return 0;
+    }
+
+    size_t n = strlen(sig);
+
+    if (
+        n > 9 ||
+        strspn(sig, "nsbv") != n ||
+        !flow_bind(v, name, (int)n, fn, user)
+    ) {
+        return 0;
+    }
+
+    Api *a = &v->api[v->na - 1];
+
+    strcpy(a->signature, sig);
+
+    a->result = result;
+    a->cost = cost;
+
+    return 1;
+}
+
+static char kind(V x) {
+    switch (x.type) {
+        case FLOW_NULL:
+            return 'v';
+
+        case FLOW_BOOL:
+            return 'b';
+
+        case FLOW_STRING:
+            return 's';
+
+        case FLOW_NUMBER:
+            return 'n';
+
+        default:
+            return 0;
+    }
+}
+
+static V copyIn(Flow *v, V x) {
+    REQUIRE(kind(x), "Invalid host value");
+
+    if (x.type == FLOW_NULL) {
+        return (V){0};
+    }
+
+    if (x.type == FLOW_NUMBER) {
+        return num(v, x.number);
+    }
+
+    if (x.type == FLOW_BOOL) {
+        REQUIRE(
+            x.number == 0 || x.number == 1,
+            "Invalid boolean"
+        );
+
+        return (V){
+            FLOW_BOOL,
+            x.number,
+            NULL
+        };
+    }
+
+    REQUIRE(x.text, "Missing string");
+
+    size_t left = v->cfg.strings - v->top;
+
+    REQUIRE(left > 4, "String limit");
+
+    size_t n = 0;
+
+    while (n < left - 4 && x.text[n]) n++;
+
+    REQUIRE(n < left - 4, "String limit");
+
+    char *dst = v->strings + v->top;
+
+    memset(dst, 0, 4);
+
+    memcpy(dst + 4, x.text, n + 1);
+
+    v->top += n + 5;
+
+    return (V){
+        FLOW_STRING,
+        0,
+        dst + 4
+    };
+}
 
 static V invoke(
     Flow *v,
@@ -937,6 +1187,29 @@ static V invoke(
 ) {
     Api *a = &v->api[index];
 
+    REQUIRE(v->hosts, "Host call limit");
+
+    REQUIRE(
+        v->fuel >= a->cost,
+        "Instruction limit"
+    );
+
+    for (int j = 0; j < n; j++) {
+        char k = kind(args[j]);
+
+        REQUIRE(
+            k && (
+                a->signature[j] == '*' ||
+                a->signature[j] == k
+            ),
+            "Host failure: argument type"
+        );
+    }
+
+    v->hosts--;
+
+    v->fuel -= a->cost;
+
     V r = {0};
 
     REQUIRE(
@@ -945,31 +1218,96 @@ static V invoke(
     );
 
     REQUIRE(
-        r.type >= FLOW_NULL &&
-        r.type <= FLOW_STRING &&
-        isfinite(r.number),
-        "Invalid result"
+        a->result == '*' ||
+        a->result == kind(r),
+        "Host result type"
     );
 
-    if (r.type == FLOW_STRING) {
-        REQUIRE(r.text, "Missing string");
+    return copyIn(v, r);
+}
 
-        size_t len = strlen(r.text) + 1;
+// Garbage collection between host calls
 
-        REQUIRE(
-            len <= sizeof v->strings - v->top,
-            "String limit"
-        );
-
-        char *dst = v->strings + v->top;
-
-        memcpy(dst, r.text, len);
-
-        r.text = dst;
-        v->top += len;
+static void collect(Flow *v) {
+    for (int j = 0; j < v->used; j++) {
+        v->links[j] = -2;
     }
 
-    return r;
+    v->links[0] = -1;
+
+    int head = 0;
+
+    size_t top = 0;
+
+    while (head >= 0) {
+        Scope *s = &v->objects[head].fields;
+
+        head = v->links[head];
+
+        for (int j = 0; j < s->n; j++) {
+            V *x = &s->val[j];
+
+            if (x->type == FLOW_OBJECT) {
+                int o = (int)x->number;
+
+                if (v->links[o] == -2) {
+                    v->links[o] = head;
+                    head = o;
+                }
+            } else if (x->type == FLOW_STRING) {
+                uintptr_t off =
+                    (uintptr_t)x->text -
+                    (uintptr_t)v->strings;
+
+                if (off >= v->top) continue;
+
+                uint32_t dest;
+
+                char *hdr = v->strings + off - 4;
+
+                memcpy(&dest, hdr, 4);
+
+                if (!dest) {
+                    size_t n = strlen(x->text) + 5;
+
+                    REQUIRE(
+                        n <= v->cfg.strings - top,
+                        "String limit"
+                    );
+
+                    memcpy(
+                        v->scratch + top,
+                        hdr,
+                        n
+                    );
+
+                    dest = (uint32_t)(top + 4);
+
+                    memcpy(hdr, &dest, 4);
+
+                    top += n;
+                }
+
+                x->text = v->scratch + dest;
+            }
+        }
+    }
+
+    char *old = v->strings;
+
+    v->strings = v->scratch;
+    v->scratch = old;
+    v->top = top;
+
+    v->freeHead = -1;
+
+    for (int j = v->used - 1; j > 0; j--) {
+        if (v->links[j] != -2) continue;
+
+        v->links[j] = v->freeHead;
+
+        v->freeHead = j;
+    }
 }
 
 // Virtual machine
@@ -982,7 +1320,7 @@ static V execute(
     int n,
     int d
 ) {
-    REQUIRE(d < 32, "Call limit");
+    REQUIRE((unsigned)d < v->cfg.calls, "Call limit");
 
     int m = v->objects[self].cls;
 
@@ -1096,12 +1434,18 @@ static V execute(
             }
 
             if (op == NEW) {
-                REQUIRE(
-                    v->used < 128,
-                    "Instance limit"
-                );
+                int o = v->freeHead;
 
-                int o = v->used++;
+                if (o < 0) {
+                    REQUIRE(
+                        (unsigned)v->used < v->cfg.objects,
+                        "Instance limit"
+                    );
+
+                    o = v->used++;
+                } else {
+                    v->freeHead = v->links[o];
+                }
 
                 v->objects[o].cls = i->jump;
                 v->objects[o].fields.n = 0;
@@ -1175,96 +1519,127 @@ static V execute(
     return (V){0};
 }
 
-// Runtime public API
+// Persistent runtime
 
-const char *flow_execute(
+static const char *dispatch(
     Flow *v,
+    const char *name,
+    const V *args,
+    int n,
     unsigned budget
 ) {
     if (!v || v->busy) return NULL;
 
     if (setjmp(v->trap)) {
         v->busy = 0;
+        v->running = 0;
 
         return NULL;
     }
 
+    v->line = 0;
+
     REQUIRE(v->ready, "No compiled program");
 
     v->busy = 1;
-    v->fuel = budget;
+
+    v->fuel = budget < v->cfg.fuel
+        ? budget
+        : v->cfg.fuel;
+
+    v->hosts = v->cfg.hosts;
 
     v->len = 0;
-    v->top = 0;
 
     v->out[0] = 0;
     v->err[0] = 0;
 
-    v->used = 1;
+    if (!name) {
+        v->used = 1;
+        v->freeHead = -1;
+        v->top = 0;
 
-    v->objects[0].cls = v->entry;
-    v->objects[0].fields.n = 0;
+        v->objects[0].cls = v->entry;
+        v->objects[0].fields.n = 0;
 
-    execute(v, 0, -1, NULL, 0, 0);
+        execute(v, 0, -1, NULL, 0, 0);
+    } else {
+        REQUIRE(
+            v->running,
+            "Start main first"
+        );
 
+        REQUIRE(
+            n >= 0 && n <= 9 && (!n || args),
+            "Invalid arguments"
+        );
+
+        int f = method(v, v->entry, name);
+
+        REQUIRE(f >= 0, "Unknown entry");
+
+        REQUIRE(
+            v->code[f].n == n + 1,
+            "Wrong arity"
+        );
+
+        collect(v);
+
+        V local[9];
+
+        for (int j = 0; j < n; j++) {
+            local[j] = copyIn(v, args[j]);
+        }
+
+        execute(v, 0, f, local, n, 0);
+    }
+
+    v->running = 1;
     v->busy = 0;
 
     return v->out;
 }
 
-// Playground compatibility
+const char *flow_execute(
+    Flow *v,
+    unsigned budget
+) {
+    return dispatch(
+        v,
+        NULL,
+        NULL,
+        0,
+        budget
+    );
+}
 
-static Flow *web;
-
-static int demo(
-    void *user,
+const char *flow_call(
+    Flow *v,
+    const char *name,
     const V *args,
     int n,
-    V *r
+    unsigned budget
 ) {
-    (void)n;
+    if (!name) return NULL;
 
-    char *name = user;
-
-    if (EQS(name, "engine.createModel")) {
-        *r = args[0];
-    } else if (EQS(name, "engine.input")) {
-        r->type = FLOW_NUMBER;
-    } else {
-        printVal(
-            web,
-            (V){FLOW_STRING, 0, name}
-        );
-    }
-
-    return 1;
+    return dispatch(
+        v,
+        name,
+        args,
+        n,
+        budget
+    );
 }
+
+// Generic playground compatibility
+
+static Flow *web;
 
 int flow_compile(
     const char *source,
     int size
 ) {
-    if (!web) {
-        web = flow_create();
-
-        char *names[] = {
-            "engine.createModel",
-            "engine.input",
-            "engine.move",
-            "engine.playSound",
-            "engine.destroyModel"
-        };
-
-        for (int j = 0; j < 5; j++) {
-            flow_bind(
-                web,
-                names[j],
-                j == 2 ? 4 : 1,
-                demo,
-                names[j]
-            );
-        }
-    }
+    if (!web) web = flow_create();
 
     return flow_build(
         web,
@@ -1274,7 +1649,7 @@ int flow_compile(
 }
 
 const char *flow_run(void) {
-    return flow_execute(web, 100000);
+    return flow_execute(web, UINT_MAX);
 }
 
 const char *flow_error(void) {

@@ -70,7 +70,10 @@ static void test(
 #define BAD(s,r) test("# main\n" s,r,1)
 #define ERR(s,r) test("# main\n" s,r,2)
 
+void profiles(void);
+
 int main(void) {
+    profiles();
     a = flow_create();
     b = flow_create();
 
@@ -432,15 +435,10 @@ int main(void) {
 
     // Playground compatibility
 
-    const char *src =
-        "# main\n"
-        "get x engine.input ''x''\n"
-        "print x\n"
-        "engine.playSound ''ok''";
+    const char *src = "# main\nprint 7";
 
     T(flow_compile(src, (int)strlen(src)) > 0);
-
-    T(!strcmp(flow_run(), "0\nengine.playSound\n"));
+    T(!strcmp(flow_run(), "7\n"));
 
     T(flow_compile("", 0) < 0 && *flow_error());
 

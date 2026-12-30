@@ -3,6 +3,11 @@
 
 #include <stddef.h>
 
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct Flow Flow;
 
 typedef enum {
@@ -24,6 +29,48 @@ typedef int (*FlowCallback)(
     const FlowValue *args,
     int count,
     FlowValue *result
+);
+
+
+typedef struct {
+    unsigned memory;
+    unsigned source;
+    unsigned binary;
+    unsigned code;
+    unsigned classes;
+    unsigned bindings;
+    unsigned objects;
+    unsigned slots;
+    unsigned calls;
+    unsigned blocks;
+    unsigned output;
+    unsigned strings;
+    unsigned fuel;
+    unsigned hosts;
+} FlowConfig;
+
+FlowConfig flow_defaults(void);
+
+size_t flow_required(FlowConfig config);
+
+Flow *flow_open(FlowConfig config);
+
+int flow_register(
+    Flow *vm,
+    const char *name,
+    const char *signature,
+    char result,
+    unsigned cost,
+    FlowCallback callback,
+    void *user
+);
+
+const char *flow_call(
+    Flow *vm,
+    const char *name,
+    const FlowValue *args,
+    int count,
+    unsigned budget
 );
 
 Flow *flow_create(void);
@@ -67,5 +114,9 @@ int flow_compile(const char *source, int size);
 const char *flow_run(void);
 
 const char *flow_error(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
