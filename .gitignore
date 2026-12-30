@@ -1,0 +1,23 @@
+# Local development
+/run.js
+/.flow-test.js
+
+# Dependencies
+node_modules/
+
+# Native build artifacts
+*.o
+*.obj
+*.exe
+*.a
+*.so
+*.dll
+*.dylib
+
+# Development environments
+.vscode/
+.idea/
+
+# Operating systems
+.DS_Store
+Thumbs.db

@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="en">
+
+    <head>
+        <meta charset="UTF-8">
+
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+
+        <title>Flow Playground</title>
+
+        <style>
+            :root {
+                color-scheme: dark;
+                --background: #101216;
+                --surface: #171a20;
+                --border: #2a2e36;
+                --text: #dce1ea;
+                --muted: #8b95a5;
+                --accent: #70e1bc;
+                --error: #ff8585;
+            }
+
+            * {
+                box-sizing: border-box;
+            }
+
+            body {
+                margin: 0;
+                height: 100vh;
+                height: 100dvh;
+                display: flex;
+                flex-direction: column;
+                background: var(--background);
+                color: var(--text);
+                font-family: system-ui, sans-serif;
+            }
+
+            header {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                padding: 12px 18px;
+                border-bottom: 1px solid var(--border);
+                background: var(--surface);
+            }
+
+            h1 {
+                margin: 0;
+                font-size: 23px;
+                letter-spacing: -1px;
+            }
+
+            button {
+                border: 0;
+                border-radius: 7px;
+                padding: 10px 22px;
+                background: var(--accent);
+                color: #10251d;
+                font-size: 15px;
+                font-weight: 600;
+                cursor: pointer;
+                touch-action: manipulation;
+            }
+
+            button.running {
+                background: var(--error);
+                color: #291010;
+            }
+
+            main {
+                display: flex;
+                flex: 1;
+                min-height: 0;
+                flex-direction: column;
+            }
+
+            .editor {
+                position: relative;
+                flex: 1;
+                min-height: 0;
+                overflow: hidden;
+            }
+
+            #source,
+            #highlight {
+                position: absolute;
+                inset: 0;
+                width: 100%;
+                height: 100%;
+                margin: 0;
+                padding: 16px;
+                border: 0;
+                border-radius: 0;
+                font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+                font-size: 16px;
+                font-weight: 400;
+                line-height: 1.6;
+                letter-spacing: normal;
+                font-variant-ligatures: none;
+                tab-size: 4;
+                white-space: pre;
+                overflow-wrap: normal;
+                word-break: normal;
+            }
+
+            #source {
+                z-index: 1;
+                resize: none;
+                outline: none;
+                overflow: auto;
+                color: transparent;
+                -webkit-text-fill-color: transparent;
+                caret-color: white;
+                background: transparent;
+            }
+
+            #source::selection {
+                background: #5377b477;
+            }
+
+            #highlight {
+                overflow: hidden;
+                pointer-events: none;
+                color: var(--text);
+            }
+
+            .keyword {
+                color: #c99cff;
+            }
+
+            .module {
+                color: #70e1bc;
+            }
+
+            .string {
+                color: #b7d98a;
+            }
+
+            .number {
+                color: #ffba78;
+            }
+
+            .literal {
+                color: #ff9988;
+            }
+
+            .comment {
+                color: #768294;
+            }
+
+            .api {
+                color: #72caff;
+            }
+
+            .property {
+                color: #e5ce91;
+            }
+
+            .console {
+                height: 25%;
+                min-height: 100px;
+                max-height: 300px;
+                display: flex;
+                flex-direction: column;
+                border-top: 1px solid var(--border);
+                background: var(--surface);
+            }
+
+            .console-header {
+                display: flex;
+                justify-content: space-between;
+                padding: 10px 16px;
+                font-size: 13px;
+                color: var(--muted);
+                border-bottom: 1px solid var(--border);
+            }
+
+            #output {
+                flex: 1;
+                margin: 0;
+                padding: 14px 16px;
+                overflow: auto;
+                white-space: pre-wrap;
+                overflow-wrap: anywhere;
+                font-family: ui-monospace, Consolas, monospace;
+                font-size: 14px;
+                line-height: 1.5;
+            }
+
+            #output.error {
+                color: var(--error);
+            }
+
+            @media (min-width: 900px) {
+                main {
+                    flex-direction: row;
+                }
+
+                .console {
+                    width: 35%;
+                    height: auto;
+                    max-height: none;
+                    border-top: 0;
+                    border-left: 1px solid var(--border);
+                }
+            }
+        </style>
+    </head>
+
+    <body>
+        <header>
+            <h1>Flow</h1>
+            <button id="run">Run</button>
+        </header>
+
+        <main>
+            <section class="editor">
+                <pre id="highlight" aria-hidden="true"></pre>
+
+                <textarea id="source" aria-label="Flow source code" spellcheck="false" autocorrect="off"
+                    autocapitalize="off" autocomplete="off" inputmode="text" wrap="off" maxlength="65536"></textarea>
+            </section>
+
+            <section class="console">
+                <div class="console-header">
+                    <span>Console</span>
+                    <span id="status">Ready</span>
+                </div>
+
+                <pre id="output" aria-live="polite"></pre>
+            </section>
+        </main>
+
+        <script>
+            const source = document.getElementById('source')
+            const highlight = document.getElementById('highlight')
+            const output = document.getElementById('output')
+            const status = document.getElementById('status')
+            const run = document.getElementById('run')
+
+            const example = `# main
+
+(Create a character)
+
+new player Character
+
+print player.name
+print player.health
+
+player.damage 20
+
+print player.health
+
+player.heal 10
+
+print player.health
+
+# Character
+
+set name ''John''
+set health 100
+set maxHealth 100
+set alive true
+
+function damage amount
+sub self.health self.health amount
+le dead self.health 0
+
+if dead
+self.die
+end
+
+end
+
+function heal amount
+add self.health self.health amount
+gt overflow self.health self.maxHealth
+
+if overflow
+set self.health self.maxHealth
+end
+
+end
+
+function die
+set self.health 0
+set self.alive false
+print ''Character died''
+end`
+
+            const keywords = new Set([
+                'set',
+                'add',
+                'sub',
+                'subtract',
+                'mul',
+                'multiply',
+                'div',
+                'divide',
+                'gt',
+                'greaterThan',
+                'ge',
+                'greaterOrEqual',
+                'lt',
+                'lessThan',
+                'le',
+                'lessOrEqual',
+                'eq',
+                'equal',
+                'if',
+                'else',
+                'while',
+                'end',
+                'function',
+                'return',
+                'new',
+                'call',
+                'get',
+                'print'
+            ])
+
+            const literals = new Set([
+                'true',
+                'false',
+                'null',
+                'self'
+            ])
+
+            let worker = null
+            let timeout = null
+
+            function synchronize() {
+                highlight.scrollTop = source.scrollTop
+                highlight.scrollLeft = source.scrollLeft
+            }
+
+            function colorize() {
+                const code = source.value
+                const fragment = document.createDocumentFragment()
+
+                function append(text, type) {
+                    if (!type) {
+                        fragment.append(document.createTextNode(text))
+                        return
+                    }
+
+                    const span = document.createElement('span')
+
+                    span.className = type
+                    span.textContent = text
+
+                    fragment.append(span)
+                }
+
+                let i = 0
+                let moduleName = false
+
+                while (i < code.length) {
+                    const start = i
+                    const c = code[i]
+
+                    if (c === '(') {
+                        const end = code.indexOf(')', i + 1)
+
+                        i = end === -1 ? code.length : end + 1
+
+                        append(code.slice(start, i), 'comment')
+
+                        continue
+                    }
+
+                    if (code.startsWith("''", i)) {
+                        i += 2
+
+                        while (
+                            i < code.length &&
+                            code[i] !== '\n' &&
+                            !code.startsWith("''", i)
+                        ) {
+                            i++
+                        }
+
+                        if (code.startsWith("''", i)) i += 2
+
+                        append(code.slice(start, i), 'string')
+
+                        continue
+                    }
+
+                    if (c === '#') {
+                        append(c, 'module')
+
+                        moduleName = true
+                        i++
+
+                        continue
+                    }
+
+                    if (/\s/.test(c)) {
+                        while (i < code.length && /\s/.test(code[i])) {
+                            if (code[i] === '\n') moduleName = false
+
+                            i++
+                        }
+
+                        append(code.slice(start, i))
+
+                        continue
+                    }
+
+                    while (
+                        i < code.length &&
+                        !/[\s(]/.test(code[i])
+                    ) {
+                        i++
+                    }
+
+                    const word = code.slice(start, i)
+
+                    let type = ''
+
+                    if (moduleName) {
+                        type = 'module'
+                        moduleName = false
+                    } else if (keywords.has(word)) {
+                        type = 'keyword'
+                    } else if (literals.has(word)) {
+                        type = 'literal'
+                    } else if (/^-?\d+(\.\d+)?$/.test(word)) {
+                        type = 'number'
+                    } else if (word.startsWith('engine.')) {
+                        type = 'api'
+                    } else if (word.includes('.')) {
+                        type = 'property'
+                    }
+
+                    append(word, type)
+                }
+
+                append('\n')
+
+                highlight.replaceChildren(fragment)
+
+                synchronize()
+            }
+
+            function finish() {
+                clearTimeout(timeout)
+
+                if (worker) worker.terminate()
+
+                worker = null
+
+                run.textContent = 'Run'
+                run.classList.remove('running')
+            }
+
+            function fail(message) {
+                finish()
+
+                status.textContent = 'Error'
+                output.className = 'error'
+                output.textContent = message
+            }
+
+            function execute() {
+                if (worker) {
+                    finish()
+
+                    status.textContent = 'Stopped'
+
+                    return
+                }
+
+                const code = source.value
+
+                if (new TextEncoder().encode(code).length > 65536) {
+                    fail('Source limit exceeded')
+                    return
+                }
+
+                output.textContent = ''
+                output.className = ''
+
+                status.textContent = 'Running'
+
+                run.textContent = 'Stop'
+                run.classList.add('running')
+
+                try {
+                    const current = new Worker('./worker.js')
+
+                    worker = current
+
+                    timeout = setTimeout(() => {
+                        if (worker === current) {
+                            fail('Execution timeout')
+                        }
+                    }, 3000)
+
+                    current.onmessage = ({ data }) => {
+                        if (worker !== current) return
+
+                        if (!data.success) {
+                            fail(data.error)
+                            return
+                        }
+
+                        finish()
+
+                        status.textContent = `${data.instructions} instructions`
+
+                        output.textContent = data.output || 'Done'
+                    }
+
+                    current.onerror = event => {
+                        if (worker === current) {
+                            fail(event.message || 'Worker error')
+                        }
+                    }
+
+                    current.postMessage(code)
+                } catch (error) {
+                    fail(error.message)
+                }
+            }
+
+            source.addEventListener('input', colorize)
+            source.addEventListener('scroll', synchronize)
+
+            source.addEventListener('keydown', event => {
+                if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+                    event.preventDefault()
+
+                    execute()
+                }
+            })
+
+            run.addEventListener('click', execute)
+
+            source.value = example
+
+            colorize()
+        </script>
+    </body>
+
+</html>
