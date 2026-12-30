@@ -289,6 +289,9 @@ print ''Character died''
 end`
 
             const keywords = new Set([
+      'event',
+      'emit',
+      'yield',
                 'set',
                 'add',
                 'sub',
@@ -428,7 +431,7 @@ end`
                         type = 'literal'
                     } else if (/^-?\d+(\.\d+)?$/.test(word)) {
                         type = 'number'
-                    } else if (word.startsWith('engine.')) {
+                    } else if ((word.startsWith('engine.') || word.startsWith('math.'))) {
                         type = 'api'
                     } else if (word.includes('.')) {
                         type = 'property'

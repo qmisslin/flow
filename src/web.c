@@ -102,3 +102,46 @@ JS const char *flow_js_call(
         fuel
     );
 }
+
+
+JS unsigned flow_js_stride(void) {
+    return sizeof(V);
+}
+
+JS const char *flow_vector(
+    Flow *v,
+    const char *name,
+    V *args,
+    int n,
+    unsigned fuel
+) {
+    return flow_call(v, name, args, n, fuel);
+}
+
+JS double flow_js_component(
+    const V *args,
+    int i,
+    int component
+) {
+    if (component < 0 || component >= 16) return 0;
+
+    return args[i].data[component];
+}
+
+JS int flow_js_set_component(
+    V *value,
+    int component,
+    double number
+) {
+    if (
+        !value ||
+        component < 0 ||
+        component >= 16
+    ) {
+        return 0;
+    }
+
+    value->data[component] = (float)number;
+
+    return 1;
+}

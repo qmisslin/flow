@@ -99,7 +99,7 @@ void profiles(void) {
 
     // Reject invalid argument types before dispatch
 
-    TEST(BUILD("# main\nengine.echo true") > 0);
+    TEST(BUILD("# main\nset bad true\nengine.echo bad") > 0);
 
     TEST(!flow_execute(v, 100) && hits == 1);
 

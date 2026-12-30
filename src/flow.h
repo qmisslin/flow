@@ -15,13 +15,17 @@ typedef enum {
     FLOW_NUMBER,
     FLOW_BOOL,
     FLOW_STRING,
-    FLOW_OBJECT
+    FLOW_OBJECT,
+    FLOW_VEC3,
+    FLOW_QUAT,
+    FLOW_MAT4
 } FlowType;
 
 typedef struct {
     FlowType type;
     double number;
     const char *text;
+    float data[16];
 } FlowValue;
 
 typedef int (*FlowCallback)(
@@ -49,6 +53,12 @@ typedef struct {
     unsigned hosts;
 } FlowConfig;
 
+
+int flow_pool(unsigned bytes, unsigned machines, unsigned work, unsigned hosts);
+int flow_policy(Flow *, unsigned buildMs, unsigned runMs, unsigned gcWork, unsigned scratch);
+void *flow_scratch(Flow *, size_t bytes);
+const char *flow_pump(Flow *, unsigned budget);
+int flow_pending(const Flow *);
 FlowConfig flow_defaults(void);
 
 size_t flow_required(FlowConfig config);

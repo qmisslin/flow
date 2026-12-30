@@ -312,10 +312,10 @@ int main(void) {
         "Unknown method"
     );
 
-    ERR("if 1\nend", "boolean");
+    BAD("if 1\nend", "boolean");
     ERR("div x 1 0", "Division");
-    ERR("add x true 1", "numbers");
-    ERR("print 1e9999", "Invalid number");
+    BAD("add x true 1", "numbers");
+    BAD("print 1e9999", "Invalid number");
 
     // Execution limits
 
