@@ -1,41 +1,53 @@
-importScripts('./flow.js')
+importScripts('./flow.js', './flow-host.js')
 
 self.onmessage = async ({ data }) => {
+    let vm
+
     try {
-        const bytes = new TextEncoder().encode(data)
+        const runtime = await Flow()
 
-        if (!bytes.length || bytes.length > 65536) {
-            throw new Error('Invalid source size')
+        vm = FlowHost(runtime)
+
+        const instructions = vm.build(data)
+
+        const chunks = []
+
+        let size = 0
+        let turns = 0
+
+        function append(text) {
+            size += text.length
+
+            if (size > 65536) {
+                throw new Error('Console limit exceeded')
+            }
+
+            chunks.push(text)
         }
 
-        const vm = await Flow()
+        append(vm.start())
 
-        const count = vm.ccall(
-            'flow_compile',
-            'number',
-            ['array', 'number'],
-            [bytes, bytes.length]
-        )
+        while (vm.pending() > 0) {
+            if (turns >= 256) {
+                throw new Error('Event turn limit exceeded')
+            }
 
-        if (count < 0) {
-            throw new Error(vm.UTF8ToString(vm._flow_error()))
-        }
+            turns++
 
-        const pointer = vm._flow_run()
-
-        if (!pointer) {
-            throw new Error(vm.UTF8ToString(vm._flow_error()))
+            append(vm.pump())
         }
 
         self.postMessage({
             success: true,
-            instructions: count,
-            output: vm.UTF8ToString(pointer)
+            instructions,
+            output: chunks.join('')
         })
     } catch (error) {
         self.postMessage({
             success: false,
-            error: error.message
+            error: String(error.message || error)
         })
+    } finally {
+        vm?.close()
     }
 }
