@@ -204,12 +204,30 @@
                     border-left: 1px solid var(--border);
                 }
             }
+        header {
+                gap: 8px;
+                flex-wrap: wrap;
+            }
+
+            #mode {
+                margin-left: auto;
+                color: var(--text);
+                background: var(--background);
+                border: 1px solid var(--border);
+                border-radius: 7px;
+                padding: 9px;
+                font-size: 16px;
+            }
         </style>
     </head>
 
     <body>
         <header>
             <h1>Flow</h1>
+            <select id="mode" aria-label="Execution mode">
+                <option value="real">Real time</option>
+                <option value="fast">Simulation</option>
+            </select>
             <button id="run">Run</button>
         </header>
 
@@ -451,12 +469,19 @@ end`
                 synchronize()
             }
 
+            const mode = document.getElementById('mode')
+
+            let wake
+
             function finish() {
                 clearTimeout(timeout)
+                clearTimeout(wake)
 
-                if (worker) worker.terminate()
+                worker?.terminate()
 
                 worker = null
+
+                mode.disabled = false
 
                 run.textContent = 'Run'
                 run.classList.remove('running')
@@ -467,7 +492,12 @@ end`
 
                 status.textContent = 'Error'
                 output.className = 'error'
-                output.textContent = message
+
+                output.append(
+                    (output.textContent ? '\n' : '') + message
+                )
+
+                output.scrollTop = output.scrollHeight
             }
 
             function execute() {
@@ -479,45 +509,44 @@ end`
                     return
                 }
 
+                output.textContent = ''
+                output.className = ''
+
                 const code = source.value
 
                 if (new TextEncoder().encode(code).length > 65536) {
                     fail('Source limit exceeded')
+
                     return
                 }
 
-                output.textContent = ''
-                output.className = ''
+                const fast = mode.value === 'fast'
 
-                status.textContent = 'Running'
+                mode.disabled = true
 
                 run.textContent = 'Stop'
                 run.classList.add('running')
 
+                let turns = 0
+                let last
+
                 try {
-                    const current = new Worker('./worker.js')
+                    const current = new Worker('./worker.js?events=2')
 
                     worker = current
 
-                    timeout = setTimeout(() => {
-                        if (worker === current) {
-                            fail('Execution timeout')
-                        }
-                    }, 3000)
-
-                    current.onmessage = ({ data }) => {
+                    function send(message) {
                         if (worker !== current) return
 
-                        if (!data.success) {
-                            fail(data.error)
-                            return
-                        }
+                        status.textContent = 'Running'
 
-                        finish()
+                        timeout = setTimeout(() => {
+                            if (worker === current) {
+                                fail('Execution timeout')
+                            }
+                        }, 3000)
 
-                        status.textContent = `${data.instructions} instructions`
-
-                        output.textContent = data.output || 'Done'
+                        current.postMessage(message)
                     }
 
                     current.onerror = event => {
@@ -526,7 +555,108 @@ end`
                         }
                     }
 
-                    current.postMessage(code)
+                    current.onmessageerror = () => {
+                        if (worker === current) {
+                            fail('Worker message error')
+                        }
+                    }
+
+                    current.onmessage = ({data}) => {
+                        if (worker !== current) return
+
+                        clearTimeout(timeout)
+
+                        if (data.error) {
+                            fail(data.error)
+
+                            return
+                        }
+
+                        if (!Number.isFinite(data.next)) {
+                            fail('Invalid worker response')
+
+                            return
+                        }
+
+                        if (data.output) {
+                            output.append(data.output)
+
+                            output.scrollTop = output.scrollHeight
+                        }
+
+                        if (data.next < 0) {
+                            finish()
+
+                            status.textContent =
+                                data.instructions + ' instructions'
+
+                            if (!output.textContent) {
+                                output.textContent = 'Done'
+                            }
+
+                            return
+                        }
+
+                        // Accelerated simulation
+
+                        if (fast) {
+                            if (turns++ >= 256) {
+                                finish()
+
+                                status.textContent =
+                                    'Simulation limit (256 turns)'
+
+                                return
+                            }
+
+                            send({
+                                type: 'pump',
+                                delta: data.next
+                            })
+
+                            return
+                        }
+
+                        // Real-time execution
+
+                        const now = performance.now()
+
+                        if (last === undefined) {
+                            last = now
+                        }
+
+                        const delay = Math.min(
+                            60000,
+                            Math.max(
+                                16,
+                                last + data.next * 1000 - now
+                            )
+                        )
+
+                        status.textContent = data.next > 0
+                            ? 'Waiting'
+                            : 'Running'
+
+                        wake = setTimeout(() => {
+                            if (worker !== current) return
+
+                            const time = performance.now()
+
+                            const delta = (time - last) / 1000
+
+                            last = time
+
+                            send({
+                                type: 'pump',
+                                delta
+                            })
+                        }, delay)
+                    }
+
+                    send({
+                        type: 'start',
+                        source: code
+                    })
                 } catch (error) {
                     fail(error.message)
                 }

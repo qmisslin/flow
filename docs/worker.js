@@ -1,54 +1,45 @@
 importScripts('./flow.js', './flow-host.js')
 
-self.onmessage = async ({ data }) => {
-    let vm
+let vm
+let instructions
+let size = 0
 
-    try {
-        const runtime = await Flow()
+self.onmessage = async ({data}) => {
+  try {
+    let output
 
-        vm = FlowHost(runtime)
+    if (data.type === 'start') {
+      vm = FlowHost(await Flow())
 
-        const instructions = vm.build(data)
+      instructions = vm.build(data.source)
 
-        const chunks = []
-
-        let size = 0
-        let turns = 0
-
-        function append(text) {
-            size += text.length
-
-            if (size > 65536) {
-                throw new Error('Console limit exceeded')
-            }
-
-            chunks.push(text)
-        }
-
-        append(vm.start())
-
-        while (vm.pending() > 0) {
-            if (turns >= 256) {
-                append('[Simulation stopped after 256 turns]\n')
-                break
-            }
-
-            turns++
-
-            append(vm.pump(vm.next()))
-        }
-
-        self.postMessage({
-            success: true,
-            instructions,
-            output: chunks.join('')
-        })
-    } catch (error) {
-        self.postMessage({
-            success: false,
-            error: String(error.message || error)
-        })
-    } finally {
-        vm?.close()
+      output = vm.start()
+    } else {
+      output = vm.pump(data.delta)
     }
+
+    size += output.length
+
+    if (size > 65536) {
+      throw new Error('Console limit exceeded')
+    }
+
+    const next = vm.next()
+
+    self.postMessage({
+      instructions,
+      output,
+      next
+    })
+
+    if (next < 0) {
+      vm.close()
+    }
+  } catch (error) {
+    self.postMessage({
+      error: String(error.message || error)
+    })
+
+    vm?.close()
+  }
 }
