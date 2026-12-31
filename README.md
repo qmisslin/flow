@@ -11,7 +11,7 @@ Flow is an embeddable scripting language designed to make game programming acces
 
 Its syntax is based on short instructions, whitespace-separated arguments and explicit blocks. The compiler and virtual machine are implemented in C and can run natively or through WebAssembly.
 
-[Interactive documentation](https://qmisslin.github.io/flow/) · [Playground](https://qmisslin.github.io/flow/#playground) · [Examples](https://qmisslin.github.io/flow/#character) · [Issues](https://github.com/qmisslin/flow/issues)
+[Quick reference](doc.md) · [Interactive documentation](https://qmisslin.github.io/flow/) · [Playground](https://qmisslin.github.io/flow/#playground) · [Examples](https://qmisslin.github.io/flow/#character) · [Issues](https://github.com/qmisslin/flow/issues)
 
 ---
 

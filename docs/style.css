@@ -856,3 +856,73 @@ option {
     outline: 1px solid Highlight;
   }
 }
+
+
+/* Language selector */
+
+#language {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 6px;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 550;
+  background: transparent;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+#language:hover {
+  color: white;
+}
+
+#language:active {
+  color: var(--muted);
+}
+
+/* Compact header */
+
+@media (max-width: 480px) {
+  header {
+    gap: 6px;
+    padding-inline: 10px;
+    font-size: 13px;
+  }
+
+  .brand {
+    gap: 5px;
+    font-size: 20px;
+  }
+
+  .brand svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  #language {
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 340px) {
+  header {
+    gap: 2px;
+    padding-inline: 6px;
+    font-size: 12px;
+  }
+
+  .brand {
+    font-size: 19px;
+  }
+
+  .brand svg {
+    display: none;
+  }
+
+  #language {
+    font-size: 12px;
+  }
+}

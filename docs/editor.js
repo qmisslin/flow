@@ -231,14 +231,14 @@ function finish() {
 
     mode.disabled = false
 
-    run.textContent = 'Exécuter'
+    run.textContent = flowText('Exécuter')
     run.classList.remove('running')
 }
 
 function fail(message) {
     finish()
 
-    status.textContent = 'Erreur'
+    status.textContent = flowText('Erreur')
     output.className = 'error'
 
     output.append(
@@ -252,7 +252,7 @@ function execute() {
     if (worker) {
         finish()
 
-        status.textContent = 'Arrêté'
+        status.textContent = flowText('Arrêté')
 
         return
     }
@@ -272,7 +272,7 @@ function execute() {
 
     mode.disabled = true
 
-    run.textContent = 'Arrêter'
+    run.textContent = flowText('Arrêter')
     run.classList.add('running')
 
     let turns = 0
@@ -286,7 +286,7 @@ function execute() {
         function send(message) {
             if (worker !== current) return
 
-            status.textContent = 'En cours'
+            status.textContent = flowText('En cours')
 
             timeout = setTimeout(() => {
                 if (worker === current) {
@@ -339,7 +339,7 @@ function execute() {
                     data.instructions + ' instructions'
 
                 if (!output.textContent) {
-                    output.textContent = 'Terminé'
+                    output.textContent = flowText('Terminé')
                 }
 
                 return
@@ -352,7 +352,7 @@ function execute() {
                     finish()
 
                     status.textContent =
-                        'Simulation limit (256 turns)'
+                        flowText('Limite de simulation (256 tours)')
 
                     return
                 }
@@ -382,8 +382,8 @@ function execute() {
             )
 
             status.textContent = data.next > 0
-                ? 'En attente'
-                : 'En cours'
+                ? flowText('En attente')
+                : flowText('En cours')
 
             wake = setTimeout(() => {
                 if (worker !== current) return

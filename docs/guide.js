@@ -98,7 +98,7 @@
         }
 
         if (!groups.size) {
-            root.textContent = 'Aucun résultat'
+            root.textContent = flowText('Aucun résultat')
         }
     }
 
@@ -116,17 +116,7 @@
         synchronize()
     }
 
-    function open(reset = false) {
-        if (active && !reset) {
-            drafts.set(active.id, source.value)
-        }
-
-        finish()
-
-        active = items.find(
-            item => item.id === location.hash.slice(1)
-        ) || items[0]
-
+    function render() {
         const index = items.indexOf(active)
 
         document.title = active.title + ' — Flow'
@@ -157,10 +147,24 @@
             $(id).href = '#' + item.id
 
             $(id).textContent = id === 'prev'
-                ? '← Précédent'
+                ? flowText('← Précédent')
                 : item.title + ' →'
         }
 
+        }
+
+    function open(reset = false) {
+        if (active && !reset) {
+            drafts.set(active.id, source.value)
+        }
+
+        finish()
+
+        active = items.find(
+            item => item.id === location.hash.slice(1)
+        ) || items[0]
+
+        render()
         if (reset) {
             drafts.delete(active.id)
         }
@@ -223,6 +227,11 @@
     new ResizeObserver(lines).observe(source)
 
     window.addEventListener('hashchange', () => open())
+
+    language(items, () => {
+        render()
+        list()
+    })
 
     open()
 })()
