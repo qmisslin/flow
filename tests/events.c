@@ -327,6 +327,186 @@ int main(void) {
 
     assert(!flow_execute(vm, 1000));
 
+    // Delayed event and coroutine suspension
+
+    loadSource(
+        "# main\n"
+        "set hp 100\n"
+        "after 5 hit 50\n"
+        "event hit amount\n"
+        "sub self.hp self.hp amount\n"
+        "print self.hp\n"
+        "wait 2\n"
+        "print amount\n"
+        "end"
+    );
+
+    size_t size;
+
+    const unsigned char *data = flow_bytes(
+        vm,
+        &size
+    );
+
+    assert(flow_load(vm, data, size) > 0);
+
+    assert(flow_execute(vm, 1000));
+
+    assert(flow_next(vm) == 5);
+
+    assert(
+        !strcmp(
+            flow_advance(vm, 4, 1000),
+            ""
+        )
+    );
+
+    assert(!strcmp(flow_pump(vm, 1000), ""));
+
+    assert(
+        !strcmp(
+            flow_advance(vm, 1, 1000),
+            "50\n"
+        )
+    );
+
+    assert(flow_next(vm) == 2);
+
+    assert(
+        !strcmp(
+            flow_advance(vm, 2, 1000),
+            "50\n"
+        )
+    );
+
+    assert(flow_next(vm) == -1);
+
+    // Repeating timer and argument isolation
+
+    loadSource(
+        "# main\n"
+        "get t every 0.1 tick 7\n"
+        "event tick n\n"
+        "print n\n"
+        "add n n 1\n"
+        "end\n"
+        "event stop\n"
+        "cancel self.t\n"
+        "end"
+    );
+
+    assert(flow_execute(vm, 1000));
+
+    assert(
+        !strcmp(
+            flow_advance(vm, 1, 1000),
+            "7\n"
+        )
+    );
+
+    for (int j = 0; j < 10000; j++) {
+        assert(
+            !strcmp(
+                flow_advance(vm, 0.1, 1000),
+                "7\n"
+            )
+        );
+    }
+
+    assert(
+        flow_call(
+            vm,
+            "stop",
+            NULL,
+            0,
+            1000
+        )
+    );
+
+    assert(!flow_pending(vm));
+
+    // Chronological and stable ordering
+
+    loadSource(
+        "# main\n"
+        "after 2 show 3\n"
+        "after 1 show 1\n"
+        "after 1 show 2\n"
+        "event show x\n"
+        "print x\n"
+        "end"
+    );
+
+    assert(flow_execute(vm, 1000));
+
+    assert(
+        !strcmp(
+            flow_advance(vm, 3, 1000),
+            "1\n2\n3\n"
+        )
+    );
+
+    // Cancellation of a suspended coroutine
+
+    loadSource(
+        "# main\n"
+        "get t after 0 task\n"
+        "after 1 stop\n"
+        "event task\n"
+        "wait 2\n"
+        "print 1\n"
+        "end\n"
+        "event stop\n"
+        "cancel self.t\n"
+        "end"
+    );
+
+    assert(flow_execute(vm, 1000));
+
+    assert(flow_pump(vm, 1000));
+
+    assert(flow_advance(vm, 1, 1000));
+
+    assert(!flow_pending(vm));
+
+    // Reject zero-period repeating timers
+
+    loadSource(
+        "# main\n"
+        "every 0 task\n"
+        "event task\n"
+        "end"
+    );
+
+    assert(!flow_execute(vm, 1000));
+
+    // Reject negative delays
+
+    loadSource(
+        "# main\n"
+        "after -1 task\n"
+        "event task\n"
+        "end"
+    );
+
+    assert(!flow_execute(vm, 1000));
+
+    // Enforce queue capacity
+
+    assert(flow_queue_limit(vm, 1));
+
+    loadSource(
+        "# main\n"
+        "after 1 task\n"
+        "after 2 task\n"
+        "event task\n"
+        "end"
+    );
+
+    assert(!flow_execute(vm, 1000));
+
+    puts("Timer tests passed");
+
     flow_destroy(vm);
 
     puts("Event and mathematics tests passed");

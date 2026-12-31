@@ -1,4 +1,12 @@
 globalThis.FlowHost = function FlowHost(module, options = {}) {
+  const {maxPending, ...rest} = options
+
+  options = rest
+
+  if (maxPending !== undefined) {
+    uint(maxPending)
+  }
+
   const limits = {
     memory: 2097152,
     source: 65536,
@@ -57,6 +65,17 @@ globalThis.FlowHost = function FlowHost(module, options = {}) {
     module._flow_destroy(vm)
 
     throw new Error('Resource policy rejected')
+  }
+
+  if (
+    !module._flow_js_limit(
+      vm,
+      maxPending ?? limits.objects
+    )
+  ) {
+    module._flow_destroy(vm)
+
+    throw new Error('Invalid event queue limit')
   }
 
   const stride = module._flow_js_stride()
@@ -468,11 +487,29 @@ globalThis.FlowHost = function FlowHost(module, options = {}) {
       })
     },
 
-    pump(fuel = limits.fuel) {
+    pump(delta = 0, fuel = limits.fuel) {
       return run(() => {
+        if (
+          !Number.isFinite(delta) ||
+          delta < 0 ||
+          delta > 9000000000
+        ) {
+          throw new Error('Invalid delta')
+        }
+
         return output(
-          module._flow_pump(vm, uint(fuel))
+          module._flow_js_advance(
+            vm,
+            delta,
+            uint(fuel)
+          )
         )
+      })
+    },
+
+    next() {
+      return run(() => {
+        return module._flow_js_next(vm)
       })
     },
 

@@ -58,6 +58,20 @@ int flow_pool(unsigned bytes, unsigned machines, unsigned work, unsigned hosts);
 int flow_policy(Flow *, unsigned buildMs, unsigned runMs, unsigned gcWork, unsigned scratch);
 void *flow_scratch(Flow *, size_t bytes);
 const char *flow_pump(Flow *, unsigned budget);
+
+const char *flow_advance(
+    Flow *vm,
+    double delta,
+    unsigned budget
+);
+
+double flow_next(const Flow *vm);
+
+int flow_queue_limit(
+    Flow *vm,
+    unsigned limit
+);
+
 int flow_pending(const Flow *);
 FlowConfig flow_defaults(void);
 

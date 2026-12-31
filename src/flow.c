@@ -84,7 +84,7 @@ typedef struct {
     int n;
     int line;
     int jump;
-    char *a[18];
+    char *a[20];
 } Ins;
 
 typedef struct {
@@ -123,6 +123,10 @@ typedef struct {
 typedef struct {
     int pc, end, object;
     unsigned hops, life;
+    unsigned id;
+    uint64_t due;
+    uint64_t period;
+    uint64_t sequence;
 } Job;
 
 typedef char Word[1024];
@@ -131,6 +135,17 @@ struct Flow {
     Frame *frames;
     Word *words;
     Job *jobs;
+
+    uint64_t clockUs;
+    uint64_t serial;
+
+    double carry;
+
+    unsigned nextId;
+    unsigned limit;
+    unsigned currentId;
+
+    int cancelled;
     unsigned first, pending, hops, life;
     int active;
     unsigned buildMs, runMs, gcMax, gcLeft, reserved, temporary;
@@ -409,7 +424,7 @@ static size_t layout(Flow *v, FlowConfig c) {
 
     PART(v->frames, c.calls, Frame);
     PART(v->jobs, c.objects, Job);
-    PART(v->words, 19, Word);
+    PART(v->words, 21, Word);
     PART(v->code, c.code, Ins);
     PART(v->classes, c.classes, Class);
     PART(v->objects, c.objects, Object);
@@ -472,6 +487,8 @@ Flow *flow_open(FlowConfig config) {
     }
 
     layout(v, config);
+
+    v->limit = config.objects;
     v->reserved = (unsigned)size;
     v->buildMs = 1000;
     v->runMs = 250;
@@ -631,7 +648,7 @@ static void compile(
                 continue;
             }
 
-            REQUIRE(n < 19, "Too many tokens");
+            REQUIRE(n < 21, "Too many tokens");
 
             const char *start = s;
 
@@ -697,7 +714,7 @@ static void compile(
             ? 0
             : 1;
 
-        REQUIRE(n - k <= 18, "Argument limit");
+        REQUIRE(n - k <= 20, "Argument limit");
 
         REQUIRE(v->line <= 65535, "Line limit");
         emit(v, op);
@@ -784,7 +801,35 @@ static void validate(Flow *v, Ins *i) {
     int first = op == NEW || op == GET ? 2 :
         op == SET || op == CALL || (op >= ADD && op <= EQ) ? 1 : 0;
     if (op == CALL && EQS(a[0], "emit")) first = 2;
-    REQUIRE(n >= first && n - first <= 16, "Argument limit");
+    if (op == CALL || op == GET) {
+        int k = op == GET;
+
+        char *name = a[k];
+
+        if (
+            EQS(name, "after") ||
+            EQS(name, "every")
+        ) {
+            REQUIRE(
+                n >= k + 3 && id(a[k + 2]),
+                "Timer syntax"
+            );
+
+            char t = operand(v, a[k + 1]);
+
+            REQUIRE(
+                !t || t == 'n',
+                "Timer type"
+            );
+
+            first = k + 3;
+        }
+    }
+
+    REQUIRE(
+        n >= first && n - first <= 16,
+        "Argument limit"
+    );
     for (int j = first; j < n; j++) {
         char k = operand(v, a[j]);
         if (op == IF || op == WHILE) REQUIRE(!k || k == 'b', "Expected boolean");
@@ -829,7 +874,7 @@ static int linkCode(Flow *v) {
         p += 4;
 
         REQUIRE(
-            op <= GET && n <= 18 && v->line,
+            op <= GET && n <= 20 && v->line,
             "Bad instruction"
         );
 
@@ -1011,6 +1056,54 @@ static int linkCode(Flow *v) {
             char *s = i->a[k];
 
             REQUIRE(path(s), "Invalid call");
+
+            if (
+                EQS(s, "after") ||
+                EQS(s, "every")
+            ) {
+                int f = method(
+                    v,
+                    v->entry,
+                    i->a[k + 2]
+                );
+
+                REQUIRE(
+                    f >= 0,
+                    "Unknown timer event"
+                );
+
+                REQUIRE(
+                    v->code[f].n == i->n - k - 2,
+                    "Timer arity"
+                );
+
+                i->jump = -1000 - f;
+
+                continue;
+            }
+
+            if (
+                EQS(s, "wait") ||
+                EQS(s, "cancel")
+            ) {
+                REQUIRE(
+                    i->op == CALL && i->n == 2,
+                    "Timer arity"
+                );
+
+                char t = operand(v, i->a[1]);
+
+                REQUIRE(
+                    !t || t == 'n',
+                    "Timer type"
+                );
+
+                i->jump = EQS(s, "wait")
+                    ? -500
+                    : -501;
+
+                continue;
+            }
 
             if (EQS(s, "emit")) {
                 REQUIRE(i->op == CALL && i->n >= 2 && id(i->a[1]), "Invalid emit");
@@ -1652,23 +1745,288 @@ static int allocateObject(Flow *v, int clsIndex) {
     return o;
 }
 
-static void enqueue(Flow *v, Job job) {
-    REQUIRE(v->pending < v->cfg.objects, "Event queue limit");
-    v->jobs[(v->first + v->pending) % v->cfg.objects] = job;
+// Flow timers
+
+#define TIME_MAX_US UINT64_C(9007199254740991)
+
+int flow_queue_limit(
+    Flow *v,
+    unsigned limit
+) {
+    if (
+        !v ||
+        v->busy ||
+        !limit ||
+        limit > v->cfg.objects ||
+        limit < v->pending
+    ) {
+        return 0;
+    }
+
+    v->limit = limit;
+
+    return 1;
+}
+
+static uint64_t durationUs(
+    Flow *v,
+    V x
+) {
+    REQUIRE(
+        x.type == FLOW_NUMBER &&
+        isfinite(x.number) &&
+        x.number >= 0 &&
+        x.number <= 9000000000.0,
+        "Invalid delay"
+    );
+
+    uint64_t us = (uint64_t)floor(
+        x.number * 1000000.0 + 0.5
+    );
+
+    REQUIRE(
+        !x.number || us,
+        "Delay below one microsecond"
+    );
+
+    return us;
+}
+
+static uint64_t dueAt(
+    Flow *v,
+    uint64_t delay
+) {
+    REQUIRE(
+        delay <= TIME_MAX_US - v->clockUs,
+        "Timer overflow"
+    );
+
+    return v->clockUs + delay;
+}
+
+static Job *atJob(
+    Flow *v,
+    unsigned index
+) {
+    return &v->jobs[
+        (v->first + index) % v->cfg.objects
+    ];
+}
+
+static void enqueue(
+    Flow *v,
+    Job job
+) {
+    REQUIRE(
+        v->pending < v->limit,
+        "Event queue limit"
+    );
+
+    REQUIRE(
+        v->serial < UINT64_MAX,
+        "Sequence overflow"
+    );
+
+    job.sequence = ++v->serial;
+
+    unsigned i = v->pending;
+
+    while (
+        i &&
+        atJob(v, i - 1)->due > job.due
+    ) {
+        if (!(i % 32)) {
+            charge(v, 32, 0);
+        }
+
+        *atJob(v, i) = *atJob(v, i - 1);
+
+        i--;
+    }
+
+    *atJob(v, i) = job;
+
     v->pending++;
 }
 
-static void emitJob(Flow *v, Ins *i, Scope *scope, int self) {
-    int f = -i->jump - 1000;
-    Ins *fn = &v->code[f];
-    REQUIRE(v->hops < 64, "Event chain limit");
-    int o = allocateObject(v, v->entry);
-    Scope *s = &v->objects[o].fields;
-    for (int j = 1; j < fn->n; j++) {
-        V value = readVal(v, scope, self, i->a[j + 1]);
-        *slot(v, s, fn->a[j], 1) = value;
+static void cancelTimer(
+    Flow *v,
+    V handle
+) {
+    REQUIRE(
+        handle.type == FLOW_NUMBER &&
+        handle.number >= 1 &&
+        handle.number <= UINT_MAX &&
+        floor(handle.number) == handle.number,
+        "Invalid timer handle"
+    );
+
+    unsigned id = (unsigned)handle.number;
+
+    if (v->currentId == id) {
+        v->cancelled = 1;
     }
-    enqueue(v, (Job){f + 1, fn->jump - 1, o, v->hops + 1, 4096});
+
+    unsigned keep = 0;
+
+    for (unsigned j = 0; j < v->pending; j++) {
+        if (!(j % 32)) {
+            charge(v, 32, 0);
+        }
+
+        Job item = *atJob(v, j);
+
+        if (item.id != id) {
+            *atJob(v, keep++) = item;
+        }
+    }
+
+    v->pending = keep;
+}
+
+static void schedule(
+    Flow *v,
+    Ins *i,
+    Scope *s,
+    int self
+) {
+    int k = i->op == GET;
+
+    int timed = !EQS(i->a[k], "emit");
+
+    int first = k + (timed ? 3 : 2);
+
+    int f = -i->jump - 1000;
+
+    Ins *fn = &v->code[f];
+
+    REQUIRE(
+        v->hops < 64,
+        "Event chain limit"
+    );
+
+    Job job = {
+        .pc = f + 1,
+        .end = fn->jump - 1,
+        .hops = v->hops + 1,
+        .life = 4096
+    };
+
+    job.due = v->clockUs;
+
+    if (timed) {
+        uint64_t delay = durationUs(
+            v,
+            readVal(
+                v,
+                s,
+                self,
+                i->a[k + 1]
+            )
+        );
+
+        if (EQS(i->a[k], "every")) {
+            REQUIRE(delay, "Zero period");
+
+            job.period = delay;
+        }
+
+        job.due = dueAt(v, delay);
+
+        REQUIRE(
+            v->nextId < UINT_MAX,
+            "Timer handle limit"
+        );
+
+        job.id = ++v->nextId;
+    }
+
+    job.object = allocateObject(
+        v,
+        v->entry
+    );
+
+    Scope *dst = &v->objects[job.object].fields;
+
+    for (int j = 1; j < fn->n; j++) {
+        V value = readVal(
+            v,
+            s,
+            self,
+            i->a[first + j - 1]
+        );
+
+        *slot(
+            v,
+            dst,
+            fn->a[j],
+            1
+        ) = value;
+    }
+
+    enqueue(v, job);
+
+    if (k) {
+        *ref(
+            v,
+            s,
+            self,
+            i->a[0],
+            1
+        ) = num(v, job.id);
+    }
+}
+
+static void repeatTimer(
+    Flow *v,
+    Job *job
+) {
+    Job next = *job;
+
+    uint64_t late = v->clockUs - job->due;
+
+    next.due = dueAt(
+        v,
+        job->period - late % job->period
+    );
+
+    enqueue(v, next);
+
+    job->period = 0;
+
+    int object = allocateObject(
+        v,
+        v->entry
+    );
+
+    Scope *src = &v->objects[job->object].fields;
+    Scope *dst = &v->objects[object].fields;
+
+    dst->n = src->n;
+
+    memcpy(
+        dst->key,
+        src->key,
+        (size_t)src->n * sizeof(char *)
+    );
+
+    memcpy(
+        dst->val,
+        src->val,
+        (size_t)src->n * sizeof(V)
+    );
+
+    job->object = object;
+}
+
+double flow_next(const Flow *v) {
+    if (!v || !v->pending) return -1;
+
+    uint64_t due = v->jobs[v->first].due;
+
+    return due <= v->clockUs
+        ? 0
+        : (due - v->clockUs) / 1000000.0;
 }
 
 static void enter(Flow *v, int d, int self, int f, V *args, int n) {
@@ -1758,18 +2116,58 @@ static void execute(Flow *v, int root, int f, V *args, int n, Job *job) {
             b->pc = b->end;
             continue;
         }
-        if (op == CALL && i->jump <= -1000) {
-            emitJob(v, i, s, self);
+        if (
+            (op == CALL || op == GET) &&
+            i->jump <= -1000
+        ) {
+            schedule(v, i, s, self);
+
             continue;
         }
-        if (op == CALL && i->jump == -1) {
-            REQUIRE(job && d == 0, "Yield requires a queued event");
-            REQUIRE(job->life > 0, "Coroutine lifetime limit");
+
+        if (op == CALL && i->jump == -501) {
+            cancelTimer(
+                v,
+                readVal(v, s, self, a[1])
+            );
+
+            continue;
+        }
+
+        if (
+            op == CALL &&
+            (i->jump == -1 || i->jump == -500)
+        ) {
+            REQUIRE(
+                job && d == 0,
+                "Wait requires a queued event"
+            );
+
+            if (v->cancelled) return;
+
+            REQUIRE(
+                job->life,
+                "Coroutine lifetime limit"
+            );
+
             job->life--;
+
             job->pc = b->pc;
+
+            uint64_t delay = i->jump == -1
+                ? 0
+                : durationUs(
+                    v,
+                    readVal(v, s, self, a[1])
+                );
+
+            job->due = dueAt(v, delay);
+
             enqueue(v, *job);
+
             return;
         }
+
         if (op == IF || op == WHILE) {
             V x = readVal(v, s, self, a[0]);
 
@@ -1876,7 +2274,7 @@ static void execute(Flow *v, int root, int f, V *args, int n, Job *job) {
 
 static const char *dispatch(
     Flow *v, const char *name, const V *args, int n,
-    unsigned budget, int pump
+    unsigned budget, int pump, double delta
 ) {
     if (!v || v->busy) return NULL;
 
@@ -1892,6 +2290,9 @@ static const char *dispatch(
     REQUIRE(v->ready, "No compiled program");
     v->busy = 1;
     begin(v, v->runMs);
+
+    v->currentId = 0;
+    v->cancelled = 0;
     v->fuel = budget < v->cfg.fuel ? budget : v->cfg.fuel;
     v->hosts = v->cfg.hosts;
     v->len = 0;
@@ -1899,6 +2300,9 @@ static const char *dispatch(
 
     if (!name && !pump) {
         v->pending = v->first = 0;
+        v->clockUs = 0;
+        v->serial = 0;
+        v->carry = 0;
         v->used = 1;
         v->freeHead = -1;
         v->top = 0;
@@ -1912,14 +2316,68 @@ static const char *dispatch(
             v->top >= v->cfg.strings / 2) collect(v);
 
         if (pump) {
-            unsigned count = v->pending;
-            while (count--) {
-                Job job = v->jobs[v->first];
-                v->first = (v->first + 1) % v->cfg.objects;
+            REQUIRE(
+                isfinite(delta) &&
+                delta >= 0 &&
+                delta <= 9000000000.0,
+                "Invalid delta"
+            );
+
+            double exact =
+                delta * 1000000.0 +
+                v->carry;
+
+            double ticks = floor(exact + 0.5);
+
+            v->carry = exact - ticks;
+
+            v->clockUs = dueAt(
+                v,
+                (uint64_t)ticks
+            );
+
+            uint64_t cutoff = v->serial;
+
+            while (v->pending) {
+                Job job = *atJob(v, 0);
+
+                if (
+                    job.due > v->clockUs ||
+                    job.sequence > cutoff
+                ) {
+                    break;
+                }
+
+                v->first = (
+                    v->first + 1
+                ) % v->cfg.objects;
+
                 v->pending--;
-                REQUIRE(v->fuel, "Event budget");
+
+                REQUIRE(
+                    v->fuel,
+                    "Event budget"
+                );
+
                 v->fuel--;
-                execute(v, 0, -1, NULL, 0, &job);
+
+                charge(v, 1, 0);
+
+                v->currentId = job.id;
+                v->cancelled = 0;
+
+                if (job.period) {
+                    repeatTimer(v, &job);
+                }
+
+                execute(
+                    v,
+                    0,
+                    -1,
+                    NULL,
+                    0,
+                    &job
+                );
             }
         } else {
             REQUIRE(n >= 0 && n <= 16 && (!n || args), "Invalid arguments");
@@ -1939,15 +2397,15 @@ static const char *dispatch(
 }
 
 const char *flow_execute(Flow *v, unsigned budget) {
-    return dispatch(v, NULL, NULL, 0, budget, 0);
+    return dispatch(v, NULL, NULL, 0, budget, 0, 0);
 }
 
 const char *flow_call(Flow *v, const char *name, const V *args, int n, unsigned budget) {
-    return name ? dispatch(v, name, args, n, budget, 0) : NULL;
+    return name ? dispatch(v, name, args, n, budget, 0, 0) : NULL;
 }
 
 const char *flow_pump(Flow *v, unsigned budget) {
-    return dispatch(v, NULL, NULL, 0, budget, 1);
+    return dispatch(v, NULL, NULL, 0, budget, 1, 0);
 }
 
 int flow_pending(const Flow *v) {
@@ -1977,4 +2435,21 @@ const char *flow_run(void) {
 
 const char *flow_error(void) {
     return flow_message(web);
+}
+
+
+const char *flow_advance(
+    Flow *v,
+    double delta,
+    unsigned budget
+) {
+    return dispatch(
+        v,
+        NULL,
+        NULL,
+        0,
+        budget,
+        1,
+        delta
+    );
 }

@@ -148,6 +148,29 @@ factory().then(module => {
     })
   }
 
+  vm.build(
+    "# main\n" +
+    "get h every 1 tick\n" +
+    "event tick\n" +
+    "print 42\n" +
+    "cancel self.h\n" +
+    "end"
+  )
+
+  vm.start()
+
+  assert.equal(vm.next(), 1)
+
+  assert.equal(vm.pump(0.5), '')
+
+  assert.equal(vm.pump(0.5), '42\n')
+
+  assert.equal(vm.pending(), 0)
+
+  assert.throws(() => vm.pump(-1))
+
+  assert.throws(() => vm.pump(NaN))
+
   vm.close()
 
   FlowHost(module).close()

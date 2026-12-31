@@ -29,12 +29,13 @@ self.onmessage = async ({ data }) => {
 
         while (vm.pending() > 0) {
             if (turns >= 256) {
-                throw new Error('Event turn limit exceeded')
+                append('[Simulation stopped after 256 turns]\n')
+                break
             }
 
             turns++
 
-            append(vm.pump())
+            append(vm.pump(vm.next()))
         }
 
         self.postMessage({

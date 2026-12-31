@@ -145,3 +145,27 @@ JS int flow_js_set_component(
 
     return 1;
 }
+
+
+JS const char *flow_js_advance(
+    Flow *v,
+    double delta,
+    unsigned budget
+) {
+    return flow_advance(
+        v,
+        delta,
+        budget
+    );
+}
+
+JS double flow_js_next(Flow *v) {
+    return flow_next(v);
+}
+
+JS int flow_js_limit(
+    Flow *v,
+    unsigned limit
+) {
+    return flow_queue_limit(v, limit);
+}
