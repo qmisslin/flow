@@ -1,5 +1,10 @@
 # Flow
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Language](https://img.shields.io/badge/language-C-00599C.svg)](src/flow.c)
+[![WebAssembly](https://img.shields.io/badge/WebAssembly-supported-654FF0.svg)](docs/flow.wasm)
+[![Documentation](https://img.shields.io/badge/documentation-interactive-70e1bc.svg)](https://qmisslin.github.io/flow/)
+
 **A lightweight, event-driven scripting language for games.**
 
 Flow is an embeddable scripting language designed to make game programming accessible, readable and practical on both desktop and mobile devices.
@@ -1326,6 +1331,16 @@ The compiler, virtual machine, event scheduler, mathematical library and WebAsse
 The language specification, bytecode format and embedding APIs may evolve.
 
 Applications embedding Flow should pin a compatible revision and validate upgrades before deployment.
+
+## License
+
+Flow is distributed under the [MIT License](LICENSE).
+
+You are free to use, modify, distribute and integrate Flow into personal, open-source and commercial projects, including proprietary game engines and commercial games.
+
+The original copyright notice and license must be preserved in all copies or substantial portions of the software.
+
+Copyright (c) 2026 Quentin Misslin.
 
 ## Author
 
