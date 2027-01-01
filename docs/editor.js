@@ -1,3 +1,11 @@
+const flowRuntimeVersion = new URL(
+    document.currentScript.src
+).searchParams.get('v')
+
+const flowWorkerURL = flowRuntimeVersion
+    ? './worker.js?v=' + encodeURIComponent(flowRuntimeVersion)
+    : './worker.js'
+
 const source = document.getElementById('source')
 const highlight = document.getElementById('highlight')
 const output = document.getElementById('output')
@@ -146,7 +154,7 @@ function flowTokens(code) {
 
             while (
                 i < code.length &&
-                code[i] !== '\n' &&
+                
                 !code.startsWith("''", i)
             ) {
                 i++
@@ -282,7 +290,7 @@ function execute() {
     let last
 
     try {
-        const current = new Worker('./worker.js?events=2')
+        const current = new Worker(flowWorkerURL)
 
         worker = current
 
@@ -470,76 +478,40 @@ function describe(node, text) {
     }
 }
 
-function flowPairs(mask, points) {
+function flowPairs(mask) {
     const stack = []
     const pairs = []
 
-    const lines = mask.split('\n')
-
     let offset = 0
 
-    const horizontalGap = 16
-    const nestingGap = 11
+    const lines = mask.split('\n')
 
-    for (let index = 0; index < lines.length; index++) {
-        const line = lines[index]
-
+    for (const [index, line] of lines.entries()) {
         const first = line
             .trimStart()
             .split(/\s+/, 1)[0]
-
-        const point = points[index]
-
-        // A module starts an independent scope.
 
         if (first.startsWith('#')) {
             stack.length = 0
         }
 
-        // Register the beginning of a block.
-
-        if (/^(function|event|if|while)$/.test(first)) {
+        if (/^(function|event|while|if)$/.test(first)) {
             stack.push({
                 start: offset,
-                top: point,
-                right: 0,
+                from: index,
                 depth: stack.length
             })
-        }
+        } else if (
+            first === 'end' &&
+            stack.length
+        ) {
+            const pair = stack.pop()
 
-        const block = stack.at(-1)
-
-        // Keep enough space for every line in the block.
-
-        if (block && point) {
-            block.right = Math.max(
-                block.right,
-                point.x + horizontalGap
-            )
-        }
-
-        // Close the innermost matching block.
-
-        if (block && first === 'end') {
-            stack.pop()
-
-            block.end = offset + line.length
-            block.bottom = point
-
-            if (block.top && point) {
-                pairs.push(block)
-            }
-
-            // Reserve a separate vertical lane for the parent.
-
-            const parent = stack.at(-1)
-
-            if (parent) {
-                parent.right = Math.max(
-                    parent.right,
-                    block.right + nestingGap
-                )
-            }
+            pairs.push({
+                ...pair,
+                to: index,
+                end: offset + line.length
+            })
         }
 
         offset += line.length + 1
@@ -572,123 +544,185 @@ function installGuides() {
     // Measure actual rendered characters.
 
     function measure() {
-        const rect = highlight.getBoundingClientRect()
+    const gutter = document.getElementById('lines')
 
-        const dx = highlight.scrollLeft - rect.left
+    const nodes = []
+    const parts = []
 
-        const dy = highlight.scrollTop - rect.top
+    const walker = document.createTreeWalker(
+        highlight,
+        NodeFilter.SHOW_TEXT
+    )
 
-        left = parseFloat(
-            getComputedStyle(source).paddingLeft
-        )
+    // Read syntax-highlighted text nodes.
 
-        const walker = document.createTreeWalker(
-            highlight,
-            NodeFilter.SHOW_TEXT
-        )
+    for (
+        let node = walker.nextNode();
+        node;
+        node = walker.nextNode()
+    ) {
+        nodes.push(node)
 
-        const range = document.createRange()
+        const type = node.parentElement.className
 
-        const parts = []
-        const points = []
-
-        let last = null
-        let widest = left
-
-        for (
-            let node = walker.nextNode();
-            node;
-            node = walker.nextNode()
-        ) {
-            const value = node.data
-
-            const type = node.parentElement.className
-
-            // Preserve source offsets while masking comments and strings.
-
-            if (type === 'comment') {
-                parts.push(
-                    value.replace(/[^\n]/g, ' ')
-                )
-            } else if (type === 'string') {
-                parts.push(
-                    value.replace(/[^\n]/g, 'x')
-                )
-            } else {
-                parts.push(value)
-            }
-
-            for (let i = 0; i < value.length; i++) {
-                const character = value[i]
-
-                if (character === '\n') {
-                    let point = null
-
-                    if (last) {
-                        range.setStart(
-                            last.node,
-                            last.index
-                        )
-
-                        range.setEnd(
-                            last.node,
-                            last.index + 1
-                        )
-
-                        const box = range.getBoundingClientRect()
-
-                        point = {
-                            x: box.right + dx,
-                            y: box.top + dy + box.height / 2
-                        }
-
-                        widest = Math.max(
-                            widest,
-                            point.x
-                        )
-                    }
-
-                    points.push(point)
-
-                    last = null
-                } else if (!/\s/.test(character)) {
-                    last = {
-                        node,
-                        index: i
-                    }
-                }
-            }
-        }
-
-        // Remove the extra newline added by the highlighter.
-
-        const mask = parts.join('').slice(0, -1)
-
-        pairs = flowPairs(mask, points)
-
-        // Reserve horizontal scrolling space for outer guides.
-
-        const edge = pairs.reduce(
-            (maximum, block) => Math.max(
-                maximum,
-                block.right
-            ),
-            widest
-        )
-
-        const padding =
-            Math.ceil(edge - widest) + 14 + 'px'
-
-        if (source.style.paddingRight !== padding) {
-            source.style.paddingRight = padding
-
-            highlight.style.paddingRight = padding
-
-            synchronize()
+        if (type === 'comment') {
+            parts.push(
+                node.data.replace(/[^\n]/g, ' ')
+            )
+        } else if (type === 'string') {
+            parts.push(
+                node.data.replace(/[^\n]/g, 'x')
+            )
+        } else {
+            parts.push(node.data)
         }
     }
 
-    // Resolve the innermost block containing the caret.
+    // Remove the extra highlighter newline.
+
+    const mask = parts.join('').slice(0, -1)
+
+    pairs = flowPairs(mask)
+
+    // Reserve space for nested guides.
+
+    const depth = pairs.reduce(
+        (maximum, block) => Math.max(
+            maximum,
+            block.depth + 1
+        ),
+        0
+    )
+
+    const guideSpacing = 2
+
+    const reserve =
+        18 + guideSpacing * Math.min(depth, 32)
+
+    for (const element of [source, highlight]) {
+        const padding = reserve + 'px'
+
+        if (element.style.paddingRight !== padding) {
+            element.style.paddingRight = padding
+        }
+    }
+
+    // Keep the text overlay aligned with the textarea.
+
+    highlight.style.width = source.clientWidth + 'px'
+
+    highlight.style.height = source.clientHeight + 'px'
+
+    synchronize()
+
+    const style = getComputedStyle(source)
+
+    left = parseFloat(style.paddingLeft)
+
+    const step = parseFloat(style.lineHeight)
+
+    const padding = parseFloat(style.paddingTop)
+
+    const rect = highlight.getBoundingClientRect()
+
+    const dy = highlight.scrollTop - rect.top
+
+    const range = document.createRange()
+
+    const numbers = []
+    const points = []
+
+    let last = null
+    let row = 0
+
+    // Measure the actual end of each physical source line.
+
+    for (const node of nodes) {
+        for (let index = 0; index < node.length; index++) {
+            const character = node.data[index]
+
+            if (character !== '\n') {
+                if (!/\s/.test(character)) {
+                    last = {
+                        node,
+                        index
+                    }
+                }
+
+                continue
+            }
+
+            // Only physical source lines receive a number.
+
+            numbers[row] = points.length + 1
+
+            let x = left
+
+            if (last) {
+                range.setStart(
+                    last.node,
+                    last.index
+                )
+
+                range.setEnd(
+                    last.node,
+                    last.index + 1
+                )
+
+                const box = range.getBoundingClientRect()
+
+                x = box.right - rect.left
+
+                const visualRow = Math.round(
+                    (
+                        box.top +
+                        dy +
+                        box.height / 2 -
+                        padding
+                    ) / step - 0.5
+                )
+
+                row = Math.max(row, visualRow)
+            }
+
+            points.push({
+                x,
+                y: padding + (row + 0.5) * step
+            })
+
+            last = null
+
+            row++
+        }
+    }
+
+    // Empty visual continuation rows keep an empty gutter.
+
+    numbers.length = row
+
+    gutter.textContent = numbers.join('\n')
+
+    gutter.scrollTop = source.scrollTop
+
+    // Keep guides inside the reserved right margin.
+
+    pairs = pairs.filter(block =>
+        block.depth < 32 &&
+        points[block.from] &&
+        points[block.to]
+    )
+
+    for (const block of pairs) {
+        block.top = points[block.from]
+
+        block.bottom = points[block.to]
+
+        block.right =
+            source.clientWidth -
+            7 -
+            block.depth * guideSpacing
+    }
+}
 
     function activeBlock() {
         if (document.activeElement !== source) {
@@ -710,7 +744,7 @@ function installGuides() {
     function draw() {
         frame = 0
 
-        const width = source.clientWidth
+        let width = source.clientWidth
         const height = source.clientHeight
 
         if (!width || !height) {
@@ -720,6 +754,7 @@ function installGuides() {
         if (dirty) {
             dirty = false
             measure()
+            width = source.clientWidth
         }
 
         const scale = Math.min(

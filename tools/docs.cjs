@@ -154,12 +154,15 @@ print scientific`
             'Chaînes de caractères',
             `Une chaîne est délimitée par deux apostrophes ASCII consécutives.
 
-Une apostrophe isolée peut apparaître dans le contenu. Une chaîne tient sur une seule ligne.`,
+Une apostrophe isolée peut apparaître dans le contenu. Une chaîne peut occuper plusieurs lignes. Les retours physiques sont ignorés et les espaces sont conservés.
+
+Utilise \\n pour insérer un véritable saut de ligne et \\\\n pour afficher littéralement \\n.`,
             `# main
 
 set name ''John''
 set message ''John's sword''
-set text ''Hello World''
+set text ''Hello
+ World\\nFlow''
 
 print name
 print message

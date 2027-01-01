@@ -1068,3 +1068,54 @@ option {
     display: none;
   }
 }
+
+
+/* Shared editor line metrics */
+
+#source,
+#highlight,
+#lines {
+  line-height: 26px;
+}
+
+/* Soft wrapping */
+
+#source,
+#highlight {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  overflow-x: hidden;
+  padding-right: 18px;
+}
+
+#source {
+  scrollbar-gutter: stable;
+}
+
+#lines {
+  white-space: pre;
+  overflow-x: hidden;
+}
+
+/* Wrapped documentation snippets */
+
+#description .snippet {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  overflow-x: hidden;
+}
+
+/* Prevent unnecessary horizontal overflow */
+
+.editor,
+.work {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.block-guides {
+  pointer-events: none;
+  user-select: none;
+}

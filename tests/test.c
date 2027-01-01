@@ -95,6 +95,68 @@ int main(void) {
         "John's (#)\n\n"
     );
 
+    // Multiline strings
+
+    OK(
+        "print ''Hello\nworld''",
+        "Helloworld\n"
+    );
+
+    OK(
+        "print ''Hello \r\n\nworld''",
+        "Hello world\n"
+    );
+
+    OK(
+        "print ''a\\nb''",
+        "a\nb\n"
+    );
+
+    OK(
+        "print ''a\\\\nb''",
+        "a\\nb\n"
+    );
+
+    OK(
+        "print ''a\\tb''",
+        "a\\tb\n"
+    );
+
+    OK(
+        "print ''\n\n''",
+        "\n"
+    );
+
+    OK(
+        "print ''John's\n(end)\n# main''",
+        "John's(end)# main\n"
+    );
+
+    OK(
+        "get x engine.echo ''a\nb\\nc''\nprint x",
+        "ab\nc\n"
+    );
+
+    OK(
+        "print ''a\n  b''\nprint 42",
+        "a  b\n42\n"
+    );
+
+    BAD(
+        "print ''missing\nend",
+        "Unclosed string"
+    );
+
+    BAD(
+        "print ''a\nb''x",
+        "Missing space"
+    );
+
+    BAD(
+        "print ''a\nb''\nprint )",
+        "Line 4:"
+    );
+
     // Primitive values
 
     OK(

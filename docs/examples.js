@@ -51,9 +51,9 @@ const lessons = [
     "group": "Données",
     "id": "strings",
     "title": "Chaînes de caractères",
-    "description": "Une chaîne est délimitée par deux apostrophes ASCII consécutives.\n\nUne apostrophe isolée peut apparaître dans le contenu. Une chaîne tient sur une seule ligne.",
-    "code": "# main\n\nset name ''John''\nset message ''John's sword''\nset text ''Hello World''\n\nprint name\nprint message\nprint text\n",
-    "expected": "John\nJohn's sword\nHello World"
+    "description": "Une chaîne est délimitée par deux apostrophes ASCII consécutives.\n\nUne apostrophe isolée peut apparaître dans le contenu. Une chaîne peut occuper plusieurs lignes. Les retours physiques sont ignorés et les espaces sont conservés.\n\nUtilise \\n pour insérer un véritable saut de ligne et \\\\n pour afficher littéralement \\n.",
+    "code": "# main\n\nset name ''John''\nset message ''John's sword''\nset text ''Hello\n World\\nFlow''\n\nprint name\nprint message\nprint text\n",
+    "expected": "John\nJohn's sword\nHello World\nFlow"
   },
   {
     "group": "Données",

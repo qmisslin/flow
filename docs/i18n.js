@@ -90,7 +90,7 @@ const flowEnglish = {
   ],
   "strings": [
     "Strings",
-    "Use two consecutive ASCII apostrophes at each end. A single apostrophe may appear inside a string. Keep the string on one line."
+    "Use two consecutive ASCII apostrophes at each end. A single apostrophe may appear inside a string. Strings can span multiple source lines. Physical line breaks are ignored and spaces are preserved.\n\nUse \\n to insert a newline and \\\\n to display a literal \\n."
   ],
   "boolean": [
     "Booleans",

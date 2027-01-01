@@ -626,6 +626,7 @@ static void compile(
         REQUIRE(v->line <= 65535, "Line limit");
         charge(v, 1, 0);
         Word *word = v->words;
+        const int firstLine = v->line;
 
         while (s < end && *s != '\n') {
             if (!((end - s) % 1024)) charge(v, 1, 0);
@@ -660,27 +661,92 @@ static void compile(
 
                 s += 2;
 
+                char *dst = word[n];
+
+                size_t len = 2;
+
+                dst[0] = dst[1] = 39;
+
+                int escape = 0;
+
                 while (
-                    end - s >= 2 &&
-                    *s != '\n' &&
-                    !(s[0] == 39 && s[1] == 39)
+                    s < end &&
+                    !(
+                        end - s >= 2 &&
+                        s[0] == 39 &&
+                        s[1] == 39
+                    )
                 ) {
-                    s++;
+                    char ch = *s++;
+
+                    // Ignore physical line breaks inside strings.
+
+                    if (ch == '\r' || ch == '\n') {
+                        if (
+                            ch == '\r' &&
+                            s < end &&
+                            *s == '\n'
+                        ) {
+                            s++;
+                        }
+
+                        v->line++;
+
+                        REQUIRE(
+                            v->line <= 65535,
+                            "Line limit"
+                        );
+
+                        charge(v, 1, 0);
+
+                        continue;
+                    }
+
+                    // Decode supported escape sequences.
+
+                    if (
+                        escape &&
+                        (ch == 'n' || ch == '\\')
+                    ) {
+                        dst[len - 1] = ch == 'n'
+                            ? '\n'
+                            : '\\';
+
+                        escape = 0;
+
+                        continue;
+                    }
+
+                    REQUIRE(
+                        len < sizeof(Word) - 3,
+                        "Token limit"
+                    );
+
+                    dst[len++] = ch;
+
+                    escape = ch == '\\';
                 }
 
                 REQUIRE(
-                    end - s >= 2 &&
-                    s[0] == 39 &&
-                    s[1] == 39,
+                    end - s >= 2,
                     "Unclosed string"
                 );
 
                 s += 2;
 
                 REQUIRE(
-                    s == end || strchr(" \t\r\n(", *s),
+                    s == end ||
+                    strchr(" \t\r\n(", *s),
                     "Missing space"
                 );
+
+                dst[len++] = 39;
+                dst[len++] = 39;
+                dst[len] = 0;
+
+                n++;
+
+                continue;
             } else {
                 while (
                     s < end &&
@@ -719,8 +785,8 @@ static void compile(
         REQUIRE(v->line <= 65535, "Line limit");
         emit(v, op);
         emit(v, n - k);
-        emit(v, v->line);
-        emit(v, v->line >> 8);
+        emit(v, firstLine);
+        emit(v, firstLine >> 8);
 
         for (; k < n; k++) {
             char *p = word[k];
@@ -759,7 +825,7 @@ static int variable(const char *s) {
 static char operand(Flow *v, const char *s) {
     if (*s == 39) {
         REQUIRE(s[1] == 39 && utf8((const unsigned char *)s + 2) &&
-            !strstr(s + 2, "''") && !strchr(s, '\n') && !strchr(s, '\r') &&
+            !strstr(s + 2, "''") && !strchr(s, '\r') &&
             strlen(s) <= 1021, "Invalid string");
         return 's';
     }

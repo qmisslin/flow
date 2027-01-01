@@ -103,13 +103,6 @@
     }
 
     function lines() {
-        $('lines').textContent = source.value
-            .split('\n')
-            .map((_, index) => index + 1)
-            .join('\n')
-
-        $('lines').scrollTop = source.scrollTop
-
         highlight.style.width = source.clientWidth + 'px'
         highlight.style.height = source.clientHeight + 'px'
 
