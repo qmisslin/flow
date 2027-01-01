@@ -1,4 +1,15 @@
-importScripts('./flow.js', './flow-host.js')
+const version = new URL(
+  self.location.href
+).searchParams.get('v')
+
+const suffix = version
+  ? '?v=' + encodeURIComponent(version)
+  : ''
+
+importScripts(
+  './flow.js' + suffix,
+  './flow-host.js' + suffix
+)
 
 let vm
 let instructions
@@ -9,7 +20,17 @@ self.onmessage = async ({data}) => {
     let output
 
     if (data.type === 'start') {
-      vm = FlowHost(await Flow())
+      const module = await Flow({
+        locateFile(filename, directory) {
+          if (filename.endsWith('.wasm')) {
+            return directory + filename + suffix
+          }
+
+          return directory + filename
+        }
+      })
+
+      vm = FlowHost(module)
 
       instructions = vm.build(data.source)
 
@@ -34,6 +55,7 @@ self.onmessage = async ({data}) => {
 
     if (next < 0) {
       vm.close()
+      vm = null
     }
   } catch (error) {
     self.postMessage({
@@ -41,5 +63,6 @@ self.onmessage = async ({data}) => {
     })
 
     vm?.close()
+    vm = null
   }
 }
