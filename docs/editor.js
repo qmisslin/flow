@@ -594,7 +594,7 @@ function installGuides() {
         0
     )
 
-    const guideSpacing = 2
+    const guideSpacing = 6
 
     const reserve =
         18 + guideSpacing * Math.min(depth, 32)
