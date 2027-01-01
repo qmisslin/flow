@@ -926,3 +926,145 @@ option {
     font-size: 12px;
   }
 }
+
+
+/* Documentation paragraphs */
+
+#description {
+  white-space: normal;
+}
+
+#description > p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#description > p + p {
+  margin-top: 1em;
+}
+
+/* Documentation code samples */
+
+#description .snippet {
+  display: block;
+
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+
+  margin: 12px 0 20px;
+  padding: 12px 14px;
+
+  background: var(--editor);
+  color: #e1e5ed;
+
+  border: 1px solid var(--border);
+  border-radius: 4px;
+
+  font-family: var(--mono);
+  font-size: 16px;
+  font-weight: 400;
+  font-variant-ligatures: none;
+  font-kerning: none;
+
+  line-height: 1.65;
+  letter-spacing: normal;
+
+  tab-size: 4;
+
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+
+  overflow-x: auto;
+  overflow-y: hidden;
+
+  scrollbar-width: thin;
+  scrollbar-color: #3a3d43 transparent;
+
+  user-select: text;
+  -webkit-user-select: text;
+
+  overscroll-behavior-inline: contain;
+}
+
+#description .snippet:last-child {
+  margin-bottom: 0;
+}
+
+#description .snippet:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+
+#description .snippet::selection {
+  color: white;
+  background: #35527c;
+}
+
+/* Editor block guides */
+
+.block-guides {
+  --guide-color: #41464f;
+  --guide-active: #ffffff;
+
+  position: absolute;
+
+  top: 0;
+  left: 0;
+
+  width: 100%;
+  height: 100%;
+
+  z-index: 0;
+
+  pointer-events: none;
+  user-select: none;
+}
+
+/* Keep highlighted text out of the line number gutter. */
+
+#highlight {
+  clip-path: inset(0 0 0 60px);
+}
+
+/* Mobile editor and documentation */
+
+@media (max-width: 860px) {
+  #highlight {
+    clip-path: inset(0 0 0 46px);
+  }
+
+  #description .snippet {
+    padding: 11px 12px;
+    font-size: 15px;
+    margin-top: 10px;
+    margin-bottom: 18px;
+  }
+}
+
+/* Small phones */
+
+@media (max-width: 380px) {
+  #highlight {
+    clip-path: inset(0 0 0 39px);
+  }
+
+  #description .snippet {
+    padding: 10px;
+    font-size: 14px;
+  }
+}
+
+/* Accessibility */
+
+@media (forced-colors: active) {
+  #description .snippet {
+    border: 1px solid CanvasText;
+  }
+
+  .block-guides {
+    display: none;
+  }
+}

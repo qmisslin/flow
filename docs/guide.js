@@ -126,8 +126,7 @@
         document.querySelector('h1').textContent =
             active.title
 
-        $('description').textContent =
-            active.description
+        describe($('description'), active.description)
 
         $('answer').hidden = !active.expected
 

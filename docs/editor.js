@@ -107,8 +107,7 @@ function synchronize() {
     highlight.scrollLeft = source.scrollLeft
 }
 
-function colorize() {
-    const code = source.value
+function flowTokens(code) {
     const fragment = document.createDocumentFragment()
 
     function append(text, type) {
@@ -210,9 +209,13 @@ function colorize() {
         append(word, type)
     }
 
-    append('\n')
+    return fragment
+}
 
-    highlight.replaceChildren(fragment)
+function colorize() {
+    highlight.replaceChildren(
+        flowTokens(source.value + '\n')
+    )
 
     synchronize()
 }
@@ -426,3 +429,508 @@ run.addEventListener('click', execute)
 source.value = example
 
 colorize()
+
+
+function describe(node, text) {
+    node.replaceChildren()
+
+    const paragraphs = text.trim().split(/\n\s*\n/)
+
+    for (const paragraph of paragraphs) {
+        const line = paragraph.trim()
+
+        const first = line.split(/\s+/)[0]
+
+        const isCode =
+            !line.includes('\n') &&
+            (
+                keywords.has(first) ||
+                /^(engine|math)\./.test(first) ||
+                first === '#'
+            ) &&
+            !/[.!?]$/.test(line)
+
+        const element = document.createElement(
+            isCode ? 'pre' : 'p'
+        )
+
+        if (isCode) {
+            element.className = 'snippet'
+
+            element.append(
+                flowTokens(line)
+            )
+
+            element.tabIndex = 0
+        } else {
+            element.textContent = line
+        }
+
+        node.append(element)
+    }
+}
+
+function flowPairs(mask, points) {
+    const stack = []
+    const pairs = []
+
+    const lines = mask.split('\n')
+
+    let offset = 0
+
+    const horizontalGap = 16
+    const nestingGap = 11
+
+    for (let index = 0; index < lines.length; index++) {
+        const line = lines[index]
+
+        const first = line
+            .trimStart()
+            .split(/\s+/, 1)[0]
+
+        const point = points[index]
+
+        // A module starts an independent scope.
+
+        if (first.startsWith('#')) {
+            stack.length = 0
+        }
+
+        // Register the beginning of a block.
+
+        if (/^(function|event|if|while)$/.test(first)) {
+            stack.push({
+                start: offset,
+                top: point,
+                right: 0,
+                depth: stack.length
+            })
+        }
+
+        const block = stack.at(-1)
+
+        // Keep enough space for every line in the block.
+
+        if (block && point) {
+            block.right = Math.max(
+                block.right,
+                point.x + horizontalGap
+            )
+        }
+
+        // Close the innermost matching block.
+
+        if (block && first === 'end') {
+            stack.pop()
+
+            block.end = offset + line.length
+            block.bottom = point
+
+            if (block.top && point) {
+                pairs.push(block)
+            }
+
+            // Reserve a separate vertical lane for the parent.
+
+            const parent = stack.at(-1)
+
+            if (parent) {
+                parent.right = Math.max(
+                    parent.right,
+                    block.right + nestingGap
+                )
+            }
+        }
+
+        offset += line.length + 1
+    }
+
+    return pairs
+}
+
+function installGuides() {
+    const canvas = document.createElement('canvas')
+
+    canvas.className = 'block-guides'
+
+    canvas.setAttribute(
+        'aria-hidden',
+        'true'
+    )
+
+    source.before(canvas)
+
+    const context = canvas.getContext('2d')
+
+    if (!context) return
+
+    let pairs = []
+    let dirty = true
+    let frame = 0
+    let left = 0
+
+    // Measure actual rendered characters.
+
+    function measure() {
+        const rect = highlight.getBoundingClientRect()
+
+        const dx = highlight.scrollLeft - rect.left
+
+        const dy = highlight.scrollTop - rect.top
+
+        left = parseFloat(
+            getComputedStyle(source).paddingLeft
+        )
+
+        const walker = document.createTreeWalker(
+            highlight,
+            NodeFilter.SHOW_TEXT
+        )
+
+        const range = document.createRange()
+
+        const parts = []
+        const points = []
+
+        let last = null
+        let widest = left
+
+        for (
+            let node = walker.nextNode();
+            node;
+            node = walker.nextNode()
+        ) {
+            const value = node.data
+
+            const type = node.parentElement.className
+
+            // Preserve source offsets while masking comments and strings.
+
+            if (type === 'comment') {
+                parts.push(
+                    value.replace(/[^\n]/g, ' ')
+                )
+            } else if (type === 'string') {
+                parts.push(
+                    value.replace(/[^\n]/g, 'x')
+                )
+            } else {
+                parts.push(value)
+            }
+
+            for (let i = 0; i < value.length; i++) {
+                const character = value[i]
+
+                if (character === '\n') {
+                    let point = null
+
+                    if (last) {
+                        range.setStart(
+                            last.node,
+                            last.index
+                        )
+
+                        range.setEnd(
+                            last.node,
+                            last.index + 1
+                        )
+
+                        const box = range.getBoundingClientRect()
+
+                        point = {
+                            x: box.right + dx,
+                            y: box.top + dy + box.height / 2
+                        }
+
+                        widest = Math.max(
+                            widest,
+                            point.x
+                        )
+                    }
+
+                    points.push(point)
+
+                    last = null
+                } else if (!/\s/.test(character)) {
+                    last = {
+                        node,
+                        index: i
+                    }
+                }
+            }
+        }
+
+        // Remove the extra newline added by the highlighter.
+
+        const mask = parts.join('').slice(0, -1)
+
+        pairs = flowPairs(mask, points)
+
+        // Reserve horizontal scrolling space for outer guides.
+
+        const edge = pairs.reduce(
+            (maximum, block) => Math.max(
+                maximum,
+                block.right
+            ),
+            widest
+        )
+
+        const padding =
+            Math.ceil(edge - widest) + 14 + 'px'
+
+        if (source.style.paddingRight !== padding) {
+            source.style.paddingRight = padding
+
+            highlight.style.paddingRight = padding
+
+            synchronize()
+        }
+    }
+
+    // Resolve the innermost block containing the caret.
+
+    function activeBlock() {
+        if (document.activeElement !== source) {
+            return null
+        }
+
+        const position = source.selectionDirection === 'backward'
+            ? source.selectionStart
+            : source.selectionEnd
+
+        return pairs.find(block =>
+            position >= block.start &&
+            position <= block.end
+        ) || null
+    }
+
+    // Draw only the visible viewport.
+
+    function draw() {
+        frame = 0
+
+        const width = source.clientWidth
+        const height = source.clientHeight
+
+        if (!width || !height) {
+            return
+        }
+
+        if (dirty) {
+            dirty = false
+            measure()
+        }
+
+        const scale = Math.min(
+            window.devicePixelRatio || 1,
+            3
+        )
+
+        const pixelWidth = Math.round(width * scale)
+
+        const pixelHeight = Math.round(height * scale)
+
+        if (
+            canvas.width !== pixelWidth ||
+            canvas.height !== pixelHeight
+        ) {
+            canvas.width = pixelWidth
+            canvas.height = pixelHeight
+
+            canvas.style.width = width + 'px'
+            canvas.style.height = height + 'px'
+        }
+
+        context.setTransform(
+            scale,
+            0,
+            0,
+            scale,
+            0,
+            0
+        )
+
+        context.clearRect(
+            0,
+            0,
+            width,
+            height
+        )
+
+        context.save()
+
+        // Prevent guides from entering the line number gutter.
+
+        context.beginPath()
+
+        context.rect(
+            left,
+            0,
+            width - left,
+            height
+        )
+
+        context.clip()
+
+        const active = activeBlock()
+
+        const scrollX = source.scrollLeft
+        const scrollY = source.scrollTop
+
+        const snap = value =>
+            (Math.round(value * scale - 0.5) + 0.5) / scale
+
+        context.lineWidth = 1
+
+        context.lineCap = 'butt'
+
+        context.lineJoin = 'miter'
+
+        const styles = getComputedStyle(canvas)
+
+        const normalColor = styles
+            .getPropertyValue('--guide-color')
+            .trim() || '#41464f'
+
+        const activeColor = styles
+            .getPropertyValue('--guide-active')
+            .trim() || '#ffffff'
+
+        for (const block of pairs) {
+            const top = snap(
+                block.top.y - scrollY
+            )
+
+            const bottom = snap(
+                block.bottom.y - scrollY
+            )
+
+            const right = snap(
+                block.right - scrollX
+            )
+
+            // Ignore blocks outside the visible viewport.
+
+            if (
+                bottom < 0 ||
+                top > height ||
+                right < left
+            ) {
+                continue
+            }
+
+            const startX = block.top.x + 6 - scrollX
+
+            const endX = block.bottom.x + 6 - scrollX
+
+            context.strokeStyle = block === active
+                ? activeColor
+                : normalColor
+
+            context.beginPath()
+
+            // Opening instruction to the vertical guide.
+
+            context.moveTo(
+                startX,
+                top
+            )
+
+            context.lineTo(
+                right,
+                top
+            )
+
+            // Vertical connection.
+
+            context.lineTo(
+                right,
+                bottom
+            )
+
+            // Vertical guide to the closing instruction.
+
+            context.lineTo(
+                endX,
+                bottom
+            )
+
+            context.stroke()
+        }
+
+        context.restore()
+    }
+
+    // Schedule at most one redraw per animation frame.
+
+    function schedule() {
+        if (!frame) {
+            frame = requestAnimationFrame(draw)
+        }
+    }
+
+    // Invalidate geometry only when required.
+
+    function invalidate() {
+        dirty = true
+        schedule()
+    }
+
+    // The highlighter is rebuilt after every source modification.
+
+    const mutationObserver = new MutationObserver(
+        invalidate
+    )
+
+    mutationObserver.observe(highlight, {
+        childList: true
+    })
+
+    // Layout changes and mobile view switches.
+
+    const resizeObserver = new ResizeObserver(
+        invalidate
+    )
+
+    resizeObserver.observe(source)
+
+    window.addEventListener(
+        'resize',
+        invalidate
+    )
+
+    window.visualViewport?.addEventListener(
+        'resize',
+        invalidate
+    )
+
+    document.fonts?.ready.then(invalidate)
+
+    // Caret and selection updates.
+
+    document.addEventListener(
+        'selectionchange',
+        schedule
+    )
+
+    for (const event of [
+        'focus',
+        'blur',
+        'keyup',
+        'pointerup',
+        'click',
+        'select',
+        'scroll',
+        'selectionchange'
+    ]) {
+        source.addEventListener(
+            event,
+            schedule
+        )
+    }
+
+    invalidate()
+}
+
+installGuides()
