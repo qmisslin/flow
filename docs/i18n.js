@@ -28,6 +28,7 @@ function flowText(key) {
 }
 
 const flowEnglish = {
+  "format": ["format","Replace each @@ placeholder with the next argument.\n\nThe template can be a string or a variable.\n\nformat result template values\n\nTwo consecutive placeholders concatenate values without a separator.\n\nformat result ''@@@@'' a b\n\nUnmatched placeholders remain visible. Extra arguments are ignored.\n\nNumbers, booleans, vectors, quaternions and matrices are automatically converted to text.\n\nA format instruction accepts up to 16 replacement values."],
   "add": [
     "add",
     "Add two numbers.\n\nadd result a b"

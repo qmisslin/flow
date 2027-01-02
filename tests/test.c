@@ -157,6 +157,123 @@ int main(void) {
         "Line 4:"
     );
 
+    // String formatting
+
+    OK(
+        "format r ''Bonjour @@, tu as @@ ans'' ''Quentin'' 30\nprint r",
+        "Bonjour Quentin, tu as 30 ans\n"
+    );
+
+    OK(
+        "format r ''@@@@'' ''Hello'' '' World''\nprint r",
+        "Hello World\n"
+    );
+
+    OK(
+        "format r ''@@ @@''\nprint r",
+        "@@ @@\n"
+    );
+
+    OK(
+        "format r ''@@ @@'' 42\nprint r",
+        "42 @@\n"
+    );
+
+    OK(
+        "format r ''@@'' 42 100 missing\nprint r",
+        "42\n"
+    );
+
+    OK(
+        "format r ''plain'' missing\nprint r",
+        "plain\n"
+    );
+
+    OK(
+        "format r ''@@'' ''@@'' 10\nprint r",
+        "@@\n"
+    );
+
+    OK(
+        "format r ''@@ @@ @@ @@'' true false null -1.5\nprint r",
+        "true false null -1.5\n"
+    );
+
+    OK(
+        "set r ''é''\nformat r ''@@@@'' r r\nprint r",
+        "éé\n"
+    );
+
+    OK(
+        "set t ''@@/@@''\nformat r t 1 2\nprint r",
+        "1/2\n"
+    );
+
+    OK(
+        "format r ''@@\\n@@'' ''A'' ''B''\nprint r",
+        "A\nB\n"
+    );
+
+    OK(
+        "format r ''@@'' ''''\nprint r",
+        "\n"
+    );
+
+    OK(
+        "get p math.vec3 1 2 3\nformat r ''p=@@'' p\nprint r",
+        "p=1 2 3\n"
+    );
+
+    OK(
+        "set r null\n"
+        "show 7\n"
+        "print r\n"
+        "function show n\n"
+        "format self.r ''#@@'' n\n"
+        "end",
+        "#7\n"
+    );
+
+    OK(
+        "format r ''@@'' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\n"
+        "print r",
+        "1\n"
+    );
+
+    BAD(
+        "format r ''@@'' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17",
+        "Format arity"
+    );
+
+    BAD(
+        "format r",
+        "Format arity"
+    );
+
+    BAD(
+        "format true ''@@'' 3",
+        "Invalid target"
+    );
+
+    BAD(
+        "format r 123",
+        "Expected format string"
+    );
+
+    ERR(
+        "set t false\nformat r t",
+        "Expected format string"
+    );
+
+    ERR(
+        "set s ''abcdefgh''\n"
+        "set run true\n"
+        "while run\n"
+        "format s ''@@@@'' s s\n"
+        "end",
+        "String limit"
+    );
+
     // Primitive values
 
     OK(

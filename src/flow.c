@@ -40,7 +40,8 @@ enum {
     LE,
     EQ,
     CALL,
-    GET
+    GET,
+    FORMAT
 };
 
 static const char *ops[] = {
@@ -64,7 +65,8 @@ static const char *ops[] = {
     "le",
     "eq",
     "call",
-    "get"
+    "get",
+    "format"
 };
 
 static const char *longOps[] = {
@@ -579,7 +581,7 @@ static int method(Flow *v, int m, const char *s) {
 
 static int opcode(const char *s) {
     if (EQS(s, "event")) return FN;
-    for (int j = 0; j <= GET; j++) {
+    for (int j = 0; j <= FORMAT; j++) {
         if (EQS(ops[j], s)) return j;
     }
 
@@ -861,6 +863,31 @@ static void validate(Flow *v, Ins *i) {
             REQUIRE(variable(a[j]), "Invalid parameter");
         return;
     }
+    if (op == FORMAT) {
+        REQUIRE(
+            n >= 2 && n <= 18,
+            "Format arity"
+        );
+
+        REQUIRE(
+            variable(a[0]),
+            "Invalid target"
+        );
+
+        char type = operand(v, a[1]);
+
+        REQUIRE(
+            !type || type == 's',
+            "Expected format string"
+        );
+
+        for (int j = 2; j < n; j++) {
+            operand(v, a[j]);
+        }
+
+        return;
+    }
+
     if (op == NEW) REQUIRE(id(a[1]), "Invalid class");
     if (op == SET || op == GET || op == NEW || (op >= ADD && op <= EQ))
         REQUIRE(variable(a[0]), "Invalid target");
@@ -940,7 +967,7 @@ static int linkCode(Flow *v) {
         p += 4;
 
         REQUIRE(
-            op <= GET && n <= 20 && v->line,
+            op <= FORMAT && n <= 20 && v->line,
             "Bad instruction"
         );
 
@@ -1054,6 +1081,11 @@ static int linkCode(Flow *v) {
                 v->code[stack[0]].op == FN &&
                 n <= 1,
                 "Invalid return"
+            );
+        } else if (op == FORMAT) {
+            REQUIRE(
+                n >= 2 && n <= 18,
+                "Format arity"
             );
         } else if (op == GET || op == NEW) {
             REQUIRE(n >= 2, "Missing arguments");
@@ -1427,6 +1459,256 @@ static V readVal(
     }
 
     return *ref(v, s, self, a, 0);
+}
+
+// String formatting
+
+typedef struct {
+    char *data;
+    size_t size;
+    size_t capacity;
+} FormatBuffer;
+
+static void formatChar(
+    Flow *v,
+    FormatBuffer *buffer,
+    char character
+) {
+    REQUIRE(
+        buffer->size < buffer->capacity,
+        "String limit"
+    );
+
+    // Periodically check execution time and shared resources.
+
+    if ((buffer->size & 255u) == 0) {
+        charge(v, 1, 0);
+    }
+
+    buffer->data[buffer->size++] = character;
+}
+
+static void formatText(
+    Flow *v,
+    FormatBuffer *buffer,
+    const char *text
+) {
+    while (*text) {
+        formatChar(
+            v,
+            buffer,
+            *text++
+        );
+    }
+}
+
+static void formatValue(
+    Flow *v,
+    FormatBuffer *buffer,
+    V value
+) {
+    switch (value.type) {
+        case FLOW_NULL:
+            formatText(
+                v,
+                buffer,
+                "null"
+            );
+
+            return;
+
+        case FLOW_BOOL:
+            formatText(
+                v,
+                buffer,
+                value.number
+                    ? "true"
+                    : "false"
+            );
+
+            return;
+
+        case FLOW_STRING:
+            formatText(
+                v,
+                buffer,
+                value.text
+            );
+
+            return;
+
+        case FLOW_OBJECT:
+            formatText(
+                v,
+                buffer,
+                "instance"
+            );
+
+            return;
+
+        default:
+            break;
+    }
+
+    // Use the same numeric representation as print.
+
+    int count = value.type == FLOW_VEC3
+        ? 3
+        : value.type == FLOW_QUAT
+        ? 4
+        : value.type == FLOW_MAT4
+        ? 16
+        : 1;
+
+    for (int j = 0; j < count; j++) {
+        char text[64];
+
+        int n = count == 1
+            ? snprintf(
+                text,
+                sizeof text,
+                "%.15g",
+                value.number
+            )
+            : snprintf(
+                text,
+                sizeof text,
+                "%.7g",
+                (double)value.data[j]
+            );
+
+        REQUIRE(
+            n >= 0 && (size_t)n < sizeof text,
+            "Format error"
+        );
+
+        if (j) {
+            formatChar(
+                v,
+                buffer,
+                ' '
+            );
+        }
+
+        formatText(
+            v,
+            buffer,
+            text
+        );
+    }
+}
+
+static V formatString(
+    Flow *v,
+    Scope *scope,
+    int self,
+    Ins *instruction
+) {
+    V pattern = readVal(
+        v,
+        scope,
+        self,
+        instruction->a[1]
+    );
+
+    REQUIRE(
+        pattern.type == FLOW_STRING,
+        "Expected format string"
+    );
+
+    // Preserve the template when no arguments are provided.
+
+    if (instruction->n == 2) {
+        return pattern;
+    }
+
+    const char *p = pattern.text;
+
+    // Avoid allocating a new string when no placeholder exists.
+
+    while (
+        *p &&
+        !(p[0] == '@' && p[1] == '@')
+    ) {
+        if (
+            ((size_t)(p - pattern.text) & 255u) == 0
+        ) {
+            charge(v, 1, 0);
+        }
+
+        p++;
+    }
+
+    if (!*p) {
+        return pattern;
+    }
+
+    // Allocate directly inside the VM string arena.
+
+    size_t left = v->cfg.strings - v->top;
+
+    REQUIRE(
+        left >= 5,
+        "String limit"
+    );
+
+    char *header = v->strings + v->top;
+
+    FormatBuffer buffer = {
+        .data = header + 4,
+        .size = 0,
+        .capacity = left - 5
+    };
+
+    int argument = 2;
+
+    // Process the template once.
+    // Inserted argument strings are never interpreted again.
+
+    for (p = pattern.text; *p;) {
+        if (
+            argument < instruction->n &&
+            p[0] == '@' &&
+            p[1] == '@'
+        ) {
+            V value = readVal(
+                v,
+                scope,
+                self,
+                instruction->a[argument++]
+            );
+
+            formatValue(
+                v,
+                &buffer,
+                value
+            );
+
+            p += 2;
+        } else {
+            // Keep unmatched placeholders unchanged.
+
+            formatChar(
+                v,
+                &buffer,
+                *p++
+            );
+        }
+    }
+
+    // Commit the completed string using the existing GC layout.
+
+    memset(header, 0, 4);
+
+    buffer.data[buffer.size] = 0;
+
+    v->top += buffer.size + 5;
+
+    return (V){
+        FLOW_STRING,
+        0,
+        buffer.data
+    };
 }
 
 // Arithmetic and comparison
@@ -2258,7 +2540,14 @@ static void execute(Flow *v, int root, int f, V *args, int n, Job *job) {
 
         V r = {0};
 
-        if (op == SET) {
+        if (op == FORMAT) {
+            r = formatString(
+                v,
+                s,
+                self,
+                i
+            );
+        } else if (op == SET) {
             r = readVal(v, s, self, a[1]);
         } else if (op >= ADD && op <= EQ) {
             V x = readVal(v, s, self, a[1]);

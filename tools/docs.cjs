@@ -171,6 +171,14 @@ print text`
 
         page(
             'Données',
+            'format',
+            'format',
+            "Remplace chaque @@ par une valeur dans l'ordre des arguments.\n\nLe modèle peut être une chaîne de caractères ou une variable.\n\nformat result template values\n\nDeux marqueurs consécutifs permettent de concaténer directement deux valeurs.\n\nformat result ''@@@@'' a b\n\nLes marqueurs sans argument restent visibles. Les arguments supplémentaires sont ignorés.\n\nLes nombres, booléens, vecteurs, quaternions et matrices sont automatiquement convertis en texte.\n\nUne instruction accepte jusqu'à 16 valeurs de remplacement.",
+            "# main\n\n(Replace placeholders)\nformat result ''Bonjour @@, tu as @@ ans'' ''Quentin'' 30\nprint result\n\n(Concatenate values)\nformat full ''@@@@'' ''Flow'' ''Script''\n\nprint full\n\n(Keep unmatched placeholders)\nformat text ''@@ / @@'' 10\n\nprint text\n\n(Ignore additional values)\nformat text ''@@'' 42 100\n\nprint text\n\n(Format a vector)\nget position math.vec3 10 20 30\n\nformat message ''Position: @@'' position\n\nprint message"
+        )
+
+        page(
+            'Données',
             'boolean',
             'Booléens',
             `Les valeurs true et false représentent les deux états logiques.

@@ -8,6 +8,7 @@
 | `(comment)` | `(Update health)` |
 | `set target value` | `set hp 100` |
 | `print value` | `print ''Hello''` |
+| `format target template [values...]` | `format result ''Hello @@, age @@'' ''Quentin'' 30` |
 | `if condition` | `if alive` |
 | `else` | `else` |
 | `while condition` | `while running` |

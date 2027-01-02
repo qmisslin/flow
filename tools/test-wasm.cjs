@@ -16,6 +16,16 @@
         const module = await createFlow()
 
         const scenarios = [
+            {"name":"String formatting","source":"# main\nformat result ''Bonjour @@, tu as @@ ans'' ''Quentin'' 30\nprint result","expected":"Bonjour Quentin, tu as 30 ans\n"},
+            {"name":"String concatenation","source":"# main\nformat r ''@@@@'' ''abc'' 123\nprint r","expected":"abc123\n"},
+            {"name":"Missing format arguments","source":"# main\nformat r ''@@ @@'' 1\nprint r","expected":"1 @@\n"},
+            {"name":"No format arguments","source":"# main\nformat r ''@@''\nprint r","expected":"@@\n"},
+            {"name":"Extra format arguments","source":"# main\nformat r ''@@'' 42 100\nprint r","expected":"42\n"},
+            {"name":"Format template variable","source":"# main\nset t ''Hello @@''\nformat r t ''Flow''\nprint r","expected":"Hello Flow\n"},
+            {"name":"Format vector","source":"# main\nget p math.vec3 1 2 3\nformat r ''Position: @@'' p\nprint r","expected":"Position: 1 2 3\n"},
+            {"name":"Format newline","source":"# main\nformat r ''@@\\n@@'' ''A'' ''B''\nprint r","expected":"A\nB\n"},
+            {"name":"Format UTF-8","source":"# main\nformat r ''@@ @@'' ''Éléphant'' ''français''\nprint r","expected":"Éléphant français\n"},
+            {"name":"Format destination reuse","source":"# main\nset r ''Hello''\nformat r ''@@ @@'' r ''World''\nprint r","expected":"Hello World\n"},
             {
                 name: 'Physical line break',
                 source: "# main\nprint ''Hello\nWorld''",

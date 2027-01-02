@@ -63,6 +63,7 @@ print ''Character died''
 end`
 
 const keywords = new Set([
+    'format',
       'event',
       'emit',
       'yield',
